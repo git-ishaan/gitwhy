@@ -54,8 +54,8 @@ export class Repo {
   relativePath(file: string, cwd: string): string {
     const abs = isAbsolute(file) ? file : resolve(cwd, file);
     if (!existsSync(abs) || !statSync(abs).isFile()) throw new UserError(`${file} doesn't exist. Give a path to a file in the repository.`);
-    // Resolve symlinks on both sides: git reports the real path (macOS /var is /private/var, for one).
-    const rel = relative(realpathSync(this.root), realpathSync(abs)).split("\\").join("/");
+    // Resolve both sides the same way git does: symlinks (macOS /var is /private/var) and Windows 8.3 short names (RUNNER~1).
+    const rel = relative(realpathSync.native(this.root), realpathSync.native(abs)).split("\\").join("/");
     if (rel.startsWith("..") || isAbsolute(rel)) throw new UserError(`${file} is outside the repository at ${this.root}.`);
     return rel;
   }

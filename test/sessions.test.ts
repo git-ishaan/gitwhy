@@ -81,9 +81,11 @@ describe("agent session notes (F6)", () => {
 
   it("shows only the reference when the transcript isn't on this machine", async () => {
     const repo = await hooked();
-    repo.commit("Add", { "a.js": "1\n" }, { GITWHY_SESSION_ID: "remote-1", GITWHY_SESSION_PATH: "/nowhere/session.jsonl", AI_AGENT: "" });
+    // A native path: Git for Windows' shell rewrites POSIX-looking paths in the environment it passes to hooks.
+    const elsewhere = join(tempDir(), "gone", "session.jsonl");
+    repo.commit("Add", { "a.js": "1\n" }, { GITWHY_SESSION_ID: "remote-1", GITWHY_SESSION_PATH: elsewhere, AI_AGENT: "" });
     const s = await readSession(await Repo.open(repo.dir), repo.git("rev-parse", "HEAD"));
-    assert.deepEqual(s, { agent: "agent", sessionId: "remote-1", summaryPath: "/nowhere/session.jsonl", commit: repo.git("rev-parse", "HEAD") });
+    assert.deepEqual(s, { agent: "agent", sessionId: "remote-1", summaryPath: elsewhere, commit: repo.git("rev-parse", "HEAD") });
   });
 
   it("keeps an existing post-commit hook and removes only its own block", async () => {
