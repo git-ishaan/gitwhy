@@ -78,6 +78,8 @@ Flags only: `--offline`, `--refresh`, `--guard-days <n>`, `--json`, `--plain`, `
 2. For each commit, GitHub's commit-to-PR lookup finds the pull request. Its description, review comments on those lines (matched by path and line, or by the line's text in the diff) and linked issues become quoted evidence, ranked: line-specific review comments, PR description, issues, agent session, commit message.
 3. The summary is assembled from those quotes and checked: every sentence must cite an evidence ID and appear in it verbatim.
 
+**Measured** by the CI audit on pallets/flask (30 lines across 5 files, pinned commit): 30 of 30 answers link to a pull request, review or issue; median `why_line` 1.5 s uncached and 29 ms cached inside one process (about 0.2 s for a cached CLI call, including Node's startup).
+
 Design decisions are in [docs/decisions.md](docs/decisions.md).
 
 ## Compared with alternatives
