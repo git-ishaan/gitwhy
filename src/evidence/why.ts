@@ -1,0 +1,244 @@
+import { type BlamedLine, type Commit, isUncommitted, type Repo } from "../git/repo.js";
+import { type ApiPull, type ApiReviewComment, type GitHub, HostError, issueRefs } from "../host/github.js";
+import { type CommitInfo, EVIDENCE_KINDS, type Evidence, type Guard, type PullRef, type SessionInfo, type WhyAnswer } from "../model.js";
+import { readSession } from "../sessions/notes.js";
+import { distinctiveIdentifiers, identifiers, isVerbatim, mentions, normalize, quote } from "./quote.js";
+
+export interface WhyContext {
+  repo: Repo;
+  /** Undefined when the host isn't consulted; `hostNote` says why. */
+  host?: GitHub;
+  hostNote?: string;
+  /** Code older than this (days since its last change) gets a "check before changing" guard. */
+  guardDays: number;
+  now?: Date;
+}
+
+/** Commits looked at per question: the ones that last changed the most lines of the range. */
+const MAX_COMMITS = 6;
+const MAX_ISSUES = 3;
+const INCIDENT = /\b(?:incident|outage|post-?mortem|hotfix|regression|sev[- ]?[0-4]|p0)\b/i;
+
+type Draft = Omit<Evidence, "id"> & { rank: number; source_text: string };
+
+/** Why lines start..end of `file` exist: every receipt found, ranked, quoted and linked. Never a guess. */
+export async function why(ctx: WhyContext, file: string, start: number, end: number): Promise<WhyAnswer> {
+  const { repo } = ctx;
+  const total = await repo.lineCount(file);
+  if (start < 1 || end < start || start > total) throw new RangeError(`Lines ${start}-${end} aren't in ${file} (it has ${total} lines).`);
+  const last = Math.min(end, total);
+  const blamed = await repo.blame(file, start, last);
+  const notes: string[] = [];
+  let hostNote = ctx.hostNote;
+
+  const byCommit = new Map<string, BlamedLine[]>();
+  let uncommitted = 0;
+  for (const l of blamed) {
+    if (isUncommitted(l.sha)) uncommitted++;
+    else byCommit.set(l.sha, [...(byCommit.get(l.sha) ?? []), l]);
+  }
+  if (uncommitted > 0) notes.push(`${uncommitted} line${uncommitted === 1 ? " isn't" : "s aren't"} committed yet.`);
+  const shas = [...byCommit.keys()].sort((a, b) => (byCommit.get(b)?.length ?? 0) - (byCommit.get(a)?.length ?? 0));
+  if (shas.length > MAX_COMMITS) notes.push(`${shas.length} commits changed these lines; the ${MAX_COMMITS} that changed the most are shown.`);
+
+  const hints = identifiers(blamed.map((l) => l.text));
+  const distinctive = distinctiveIdentifiers(blamed.map((l) => l.text));
+  const drafts: Draft[] = [];
+  const commits: CommitInfo[] = [];
+  const sessions: SessionInfo[] = [];
+  const labelsAndTitles: string[] = [];
+
+  // Commits are looked up in parallel; their results are merged in order afterwards, so the output is stable.
+  const perCommit = await Promise.all(
+    shas.slice(0, MAX_COMMITS).map(async (sha) => {
+      const mine: Draft[] = [];
+      const tags: string[] = [];
+      let hostFailure: string | undefined;
+      const lines = byCommit.get(sha) as BlamedLine[];
+      const commit = await repo.commit(sha);
+      const info: CommitInfo = { sha, short: sha.slice(0, 7), date: commit.date, subject: commit.subject, body: commit.body, lines: lines.length };
+      let pull: ApiPull | undefined;
+      if (ctx.host && !hostNote) {
+        try {
+          pull = await findPull(ctx, commit);
+          if (pull) {
+            info.pr = pullRef(pull, "host");
+            mine.push(...(await pullEvidence(ctx.host, pull, lines, sha, hints)));
+            tags.push(pull.title, ...(pull.labels ?? []).map((l) => l.name));
+            const refs = issueRefs(`${pull.title}\n${pull.body ?? ""}\n${commit.subject}\n${commit.body}`, ctx.host.remote).filter((n) => n !== pull?.number);
+            for (const n of refs.slice(0, MAX_ISSUES)) {
+              const found = await issueEvidence(ctx.host, n, sha, hints, distinctive);
+              mine.push(...found.drafts);
+              tags.push(...found.labels);
+            }
+          }
+        } catch (err) {
+          if (!(err instanceof HostError)) throw err;
+          hostFailure = err.message;
+        }
+      }
+      if (!info.pr) {
+        // Without the host, a squash "(#12)" or a "Merge pull request #12" merge commit still names the PR.
+        const n = await repo.prFromHistory(commit);
+        if (n) info.pr = { number: n, title: commit.subject, url: ctx.host ? `${ctx.host.remote.web}/${ctx.host.remote.owner}/${ctx.host.remote.repo}/pull/${n}` : "", labels: [], via: "message" };
+      }
+      const message = commitEvidence(commit, info, Boolean(hostNote ?? hostFailure) || !ctx.host, hints);
+      if (message) mine.push(message);
+      const session = await readSession(repo, sha);
+      if (session?.excerpt) mine.push({ kind: "agent-session", source: `${session.agent} session ${session.sessionId.slice(0, 8)}`, quote: session.excerpt, commit: sha, rank: 0, source_text: session.excerpt });
+      return { info, mine, tags, session, hostFailure };
+    }),
+  );
+  for (const r of perCommit) {
+    commits.push(r.info);
+    drafts.push(...r.mine);
+    labelsAndTitles.push(...r.tags);
+    if (r.session) sessions.push(r.session);
+    hostNote ??= r.hostFailure;
+  }
+  if (hostNote) notes.push(`Code host not consulted: ${hostNote}. Only local history is shown.`);
+
+  const evidence = rank(drafts);
+  for (const e of evidence) if (!isVerbatim(e.quote, (drafts.find((d) => d.quote === e.quote) as Draft).source_text)) throw new Error(`internal: quote for ${e.source} isn't verbatim`);
+  const byDate = [...commits].sort((a, b) => a.date.localeCompare(b.date));
+  const status: WhyAnswer["status"] = evidence.length === 0 ? "none" : hostNote || !ctx.host ? "partial" : "found";
+  return {
+    file,
+    start,
+    end: last,
+    status,
+    introduced: byDate[0] ?? null,
+    lastChanged: byDate.at(-1) ?? null,
+    commits,
+    evidence,
+    summary: summarize(evidence),
+    sessions,
+    guard: guard(ctx, byDate.at(-1), [...labelsAndTitles, ...evidence.filter((e) => e.kind !== "commit-message").map((e) => e.quote)]),
+    notes,
+  };
+}
+
+async function findPull(ctx: WhyContext, commit: Commit): Promise<ApiPull | undefined> {
+  const host = ctx.host as GitHub;
+  const associated = (await host.pullsForCommit(commit.sha)).find((p) => p.merged_at !== null);
+  if (associated) return host.pull(associated.number);
+  // Merge commits made outside GitHub's merge button, or forks: fall back to the number in the history.
+  const n = await ctx.repo.prFromHistory(commit);
+  return n ? host.pull(n) : undefined;
+}
+
+const pullRef = (p: ApiPull, via: PullRef["via"]): PullRef => ({ number: p.number, title: p.title, url: p.html_url, labels: (p.labels ?? []).map((l) => l.name), via, ...(p.merged_at ? { mergedAt: p.merged_at } : {}) });
+
+/** The PR description, and review threads on the asked lines (matched by path and line, or by the line's text in the diff hunk). */
+async function pullEvidence(host: GitHub, pull: ApiPull, lines: BlamedLine[], sha: string, hints: Set<string>): Promise<Draft[]> {
+  const out: Draft[] = [];
+  const comments = await host.reviewComments(pull.number);
+  const files = new Set(lines.map((l) => l.origFile));
+  const texts = lines.map((l) => normalize(l.text)).filter((t) => t.length >= 6);
+  const onLines = (c: ApiReviewComment) => {
+    if (!files.has(c.path)) return false;
+    const hunkLast = normalize((c.diff_hunk.split("\n").at(-1) ?? "").replace(/^[+\- ]/, ""));
+    if (hunkLast.length >= 6 && texts.includes(hunkLast)) return true;
+    const lo = c.original_start_line ?? c.start_line ?? c.original_line ?? c.line;
+    const hi = c.original_line ?? c.line;
+    return lo !== null && lo !== undefined && hi !== null && hi !== undefined && lines.some((l) => l.origLine >= lo - 1 && l.origLine <= hi + 1);
+  };
+  const roots = new Set(comments.filter((c) => !c.in_reply_to_id && onLines(c)).map((c) => c.id));
+  for (const c of comments) {
+    if (!(roots.has(c.id) || (c.in_reply_to_id !== undefined && roots.has(c.in_reply_to_id)))) continue;
+    const q = quote(c.body, hints);
+    if (!q) continue;
+    const line = c.original_line ?? c.line;
+    out.push({ kind: "review-comment", source: `PR #${pull.number} review${line ? ` on L${line}` : ""}`, quote: q, url: c.html_url, commit: sha, date: c.created_at, rank: 0, source_text: c.body });
+  }
+  const body = pull.body?.trim() ? pull.body : pull.title;
+  const q = quote(body, hints);
+  if (q) out.push({ kind: "pr-description", source: `PR #${pull.number} "${pull.title}"`, quote: q, url: pull.html_url, commit: sha, ...(pull.merged_at ? { date: pull.merged_at } : {}), rank: 0, source_text: body });
+  return out;
+}
+
+async function issueEvidence(host: GitHub, n: number, sha: string, hints: Set<string>, distinctive: Set<string>): Promise<{ drafts: Draft[]; labels: string[] }> {
+  const issue = await host.issue(n);
+  // References to other pull requests aren't issues; their own commits explain them.
+  if (!issue || issue.pull_request) return { drafts: [], labels: [] };
+  const drafts: Draft[] = [];
+  const text = `${issue.title}\n\n${issue.body ?? ""}`;
+  const q = quote(text, hints);
+  if (q) drafts.push({ kind: "issue", source: `Issue #${n} "${issue.title}"`, quote: q, url: issue.html_url, commit: sha, date: issue.created_at, rank: 0, source_text: text });
+  const comments = await host.issueComments(n);
+  // Only discussion about this code: a comment must name a distinctive identifier from the asked lines.
+  for (const c of comments.slice(0, 20)) {
+    if (!mentions(c.body, distinctive) || drafts.length >= 4) continue;
+    const cq = quote(c.body, hints);
+    if (cq) drafts.push({ kind: "issue-comment", source: `Issue #${n} comment`, quote: cq, url: c.html_url, commit: sha, date: c.created_at, rank: 0, source_text: c.body });
+  }
+  return { drafts, labels: [issue.title, ...(issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name))] };
+}
+
+/**
+ * The commit message is evidence when it says more than a subject, or when it's all there is (offline).
+ * Online, a bare subject with no PR is "no recorded reason".
+ */
+function commitEvidence(commit: Commit, info: CommitInfo, localOnly: boolean, hints: Set<string>): Draft | undefined {
+  const text = commit.body ? `${commit.subject}\n\n${commit.body}` : commit.subject;
+  if (!commit.body && !localOnly) return undefined;
+  const q = quote(text, hints);
+  return q ? { kind: "commit-message", source: `Commit ${info.short}`, quote: q, commit: commit.sha, date: commit.date, rank: 0, source_text: text } : undefined;
+}
+
+function rank(drafts: Draft[]): Evidence[] {
+  const seen = new Set<string>();
+  return drafts
+    .filter((d) => {
+      const key = `${d.kind}\0${d.url ?? d.commit}\0${d.quote}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .map((d, i) => ({ d, i }))
+    .sort((a, b) => EVIDENCE_KINDS.indexOf(a.d.kind) - EVIDENCE_KINDS.indexOf(b.d.kind) || a.i - b.i)
+    .map(({ d }, i) => {
+      const { rank: _rank, source_text: _text, ...e } = d;
+      return { id: `E${i + 1}`, ...e };
+    });
+}
+
+/**
+ * A summary made only of quoted sentences: the first sentence of the top receipt of each kind, each citing it.
+ * It can't say anything the receipts don't.
+ */
+export function summarize(evidence: Evidence[]): WhyAnswer["summary"] {
+  const out: WhyAnswer["summary"] = [];
+  const kinds = new Set<string>();
+  for (const e of evidence) {
+    // Issue comments are discussion, not the recorded reason; they stay in the evidence list only.
+    if (e.kind === "issue-comment" || kinds.has(e.kind) || out.length >= 3) continue;
+    kinds.add(e.kind);
+    const first = e.quote.split(" … ")[0] as string;
+    out.push({ text: first, cites: [e.id] });
+  }
+  return out;
+}
+
+/** Every summary sentence cites existing evidence and appears verbatim in it. */
+export function validateSummary(summary: WhyAnswer["summary"], evidence: Evidence[]): string[] {
+  const problems: string[] = [];
+  for (const s of summary) {
+    if (s.cites.length === 0) problems.push(`uncited: "${s.text}"`);
+    for (const id of s.cites) {
+      const e = evidence.find((x) => x.id === id);
+      if (!e) problems.push(`cites missing ${id}: "${s.text}"`);
+      else if (!normalize(e.quote).includes(normalize(s.text.replace(/…$/, "")))) problems.push(`not in ${id}: "${s.text}"`);
+    }
+  }
+  return problems;
+}
+
+function guard(ctx: WhyContext, newest: CommitInfo | undefined, texts: string[]): Guard {
+  const now = ctx.now ?? new Date();
+  const ageDays = newest ? Math.max(0, Math.floor((now.getTime() - Date.parse(newest.date)) / 86_400_000)) : 0;
+  const incidentLinked = texts.some((t) => INCIDENT.test(t));
+  const old = newest !== undefined && ageDays >= ctx.guardDays;
+  const reason = incidentLinked ? "a pull request or issue behind these lines mentions an incident, outage, regression or hotfix" : old ? `unchanged for ${ageDays} days (threshold ${ctx.guardDays})` : undefined;
+  return { ageDays, incidentLinked, checkBeforeChanging: incidentLinked || old, ...(reason ? { reason } : {}) };
+}
