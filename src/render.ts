@@ -1,0 +1,61 @@
+import type { CommitInfo, Decision, HistoryEntry, WhyAnswer } from "./model.js";
+
+export interface TextOptions {
+  color: boolean;
+  plain: boolean;
+}
+
+const day = (iso: string) => iso.slice(0, 10);
+
+export function renderWhy(a: WhyAnswer & { symbol?: string; history?: HistoryEntry[] }, opts: TextOptions): string {
+  const paint = (code: string, s: string) => (opts.color ? `${code}${s}\x1b[0m` : s);
+  const bold = (s: string) => paint("\x1b[1m", s);
+  const dim = (s: string) => paint("\x1b[2m", s);
+  const range = a.start === a.end ? `${a.start}` : `${a.start}-${a.end}`;
+  const lines: string[] = [bold(`gitwhy ${a.file}:${range}${a.symbol ? ` (${a.symbol})` : ""}`), ""];
+  const label = (s: string) => `  ${s.padEnd(17)}`;
+  const commitLine = (c: CommitInfo) => `${c.short}  ${day(c.date)}  ${c.pr ? `PR #${c.pr.number} "${c.pr.title}"` : `"${c.subject}"`}`;
+
+  if (a.introduced) lines.push(`${label("Introduced")}${commitLine(a.introduced)}`);
+  if (a.lastChanged && a.lastChanged.sha !== a.introduced?.sha) lines.push(`${label("Last changed")}${commitLine(a.lastChanged)}`);
+  if (a.commits.length > 2) lines.push(`${label("Commits")}${a.commits.length} commits changed these lines`);
+
+  if (a.status === "none") {
+    const c = a.introduced;
+    lines.push("", c ? `  No recorded reason found. Introduced in ${c.short} with message '${c.subject}'.` : "  No recorded reason found: these lines aren't committed yet.");
+  } else {
+    if (a.status === "partial") lines.push(`${label("Partial")}${dim("local history only; pull requests and issues weren't checked")}`);
+    lines.push(`  Evidence`);
+    const width = Math.min(34, Math.max(...a.evidence.map((e) => e.source.length)));
+    for (const e of a.evidence) {
+      lines.push(`    ${dim(`[${e.id}]`)} ${e.source.padEnd(width)}  "${e.quote}"`);
+      if (e.url) lines.push(`         ${" ".repeat(width)}  ${opts.plain ? e.url : dim(e.url)}`);
+    }
+  }
+  const session = a.sessions[0];
+  lines.push(`${label("Agent session")}${session ? `${session.agent} ${session.sessionId}${session.excerpt ? `: "${session.excerpt}"` : " (transcript not on this machine)"}` : "none recorded"}`);
+  if (a.summary.length > 0) lines.push(`${label("Summary (cited)")}${a.summary.map((s) => `${s.text} [${s.cites.join(", ")}]`).join(" ")}`);
+  if (a.guard.checkBeforeChanging) lines.push(`${label("Guard")}${paint("\x1b[33m", `check before changing: ${a.guard.reason}`)}`);
+  if (a.history && a.history.length > 0) {
+    lines.push("  History");
+    for (const h of a.history) lines.push(`    ${h.short}  ${day(h.date)}  ${h.pr ? `#${h.pr} ` : ""}${h.subject}`);
+  }
+  for (const n of a.notes) lines.push(dim(`  ${opts.plain ? "Note:" : "·"} ${n}`));
+  return lines.join("\n");
+}
+
+export function renderHistory(h: { file: string; entries: HistoryEntry[]; notes: string[] }): string {
+  const lines = [`gitwhy history ${h.file}`, ""];
+  for (const e of h.entries) lines.push(`  ${e.short}  ${day(e.date)}  +${e.added} -${e.removed}`.padEnd(32) + `${e.pr ? `PR #${e.pr}  ` : ""}${e.subject}`);
+  if (h.entries.length === 0) lines.push("  No commits touch this file yet.");
+  for (const n of h.notes) lines.push(`  Note: ${n}`);
+  return lines.join("\n");
+}
+
+export function renderDecisions(d: { query: string; results: Decision[]; notes: string[] }): string {
+  const lines = [`gitwhy decisions "${d.query}"`, ""];
+  if (d.results.length === 0) lines.push("  No recorded decision matches. Try fewer or different words.");
+  for (const r of d.results) lines.push(`  "${r.statement}"`, `      ${r.kind === "commit" ? `commit ${r.location.slice(0, 7)}` : r.location}  ${r.title}${r.date ? `  ${day(r.date)}` : ""}`, "");
+  for (const n of d.notes) lines.push(`  Note: ${n}`);
+  return lines.join("\n").trimEnd();
+}

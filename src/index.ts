@@ -1,0 +1,13 @@
+export { GitWhy, DEFAULT_GUARD_DAYS, type ServiceOptions } from "./service.js";
+export { createServer, instructions } from "./mcp/server.js";
+export { why, summarize, validateSummary, type WhyContext } from "./evidence/why.js";
+export { quote, isVerbatim } from "./evidence/quote.js";
+export { Repo, prFromMessage, type BlamedLine } from "./git/repo.js";
+export { findSymbol, type SymbolRange } from "./git/symbol.js";
+export { GitHub, parseRemote, issueRefs, HostError, type Remote, type GitHubOptions, type ApiPull, type ApiReviewComment, type ApiIssue, type ApiComment } from "./host/github.js";
+export { extractDecisions, buildIndex, searchDecisions } from "./decisions/index.js";
+export { recordSession, readSession, currentSession, NOTES_REF, type SessionNote } from "./sessions/notes.js";
+export { installHook, uninstallHook, hookStatus, NOTES_SYNC, type HookStatus } from "./sessions/hook.js";
+export { Store, defaultCachePath } from "./cache.js";
+export { renderWhy, renderHistory, renderDecisions, type TextOptions } from "./render.js";
+export * from "./model.js";
