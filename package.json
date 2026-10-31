@@ -1,0 +1,55 @@
+{
+  "name": "gitwhy",
+  "version": "0.1.0",
+  "description": "Explain why any line of code exists, with receipts: the commit, pull request, review comments and issues behind it, quoted and linked. CLI and MCP server for coding agents.",
+  "keywords": [
+    "git",
+    "blame",
+    "history",
+    "mcp",
+    "model context protocol",
+    "coding agents",
+    "code review",
+    "decisions"
+  ],
+  "license": "MIT",
+  "author": "git-ishaan",
+  "type": "module",
+  "bin": {
+    "gitwhy": "dist/src/bin.js"
+  },
+  "exports": {
+    ".": "./dist/src/index.js"
+  },
+  "types": "./dist/src/index.d.ts",
+  "files": [
+    "dist/src"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/git-ishaan/gitwhy.git"
+  },
+  "homepage": "https://github.com/git-ishaan/gitwhy#readme",
+  "bugs": {
+    "url": "https://github.com/git-ishaan/gitwhy/issues"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test \"dist/test/*.test.js\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prepare": "npm run build"
+  },
+  "dependencies": {
+    "@babel/parser": "8.0.8",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@babel/types": "8.0.8",
+    "@types/node": "22.19.1",
+    "typescript": "7.0.2"
+  }
+}
