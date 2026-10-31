@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>gitwhy: why does this code exist?</title>
+  <meta name="description" content="gitwhy explains why any line of code exists, with receipts: the commit, pull request, review comments and issues behind it. CLI and MCP server for coding agents.">
+  <meta name="color-scheme" content="light dark">
+  <style>
+    :root { --bg: #ffffff; --fg: #1b1f24; --muted: #59636e; --line: #d8dee4; --code: #f4f6f8; --accent: #0b5cad; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #101317; --fg: #e6edf3; --muted: #9da7b3; --line: #2d333b; --code: #171b21; --accent: #6cb6ff; } }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    main, header, footer { max-width: 860px; margin: 0 auto; padding: 0 20px; }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding-top: 20px; padding-bottom: 20px; }
+    header a { color: inherit; }
+    nav { display: flex; gap: 18px; }
+    a { color: var(--accent); }
+    :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+    h1 { font-size: clamp(30px, 5vw, 44px); line-height: 1.15; margin: 32px 0 12px; }
+    h2 { font-size: 26px; margin: 56px 0 12px; }
+    .muted { color: var(--muted); }
+    pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    code { font-size: 0.9em; }
+    pre { background: var(--code); border: 1px solid var(--line); border-radius: 8px; padding: 16px; overflow-x: auto; font-size: 13.5px; line-height: 1.55; }
+    .install { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 20px 0; }
+    .install code { background: var(--code); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; overflow-x: auto; max-width: 100%; white-space: nowrap; }
+    button { font: inherit; font-size: 15px; padding: 9px 14px; border-radius: 6px; border: 1px solid var(--line); background: var(--code); color: var(--fg); cursor: pointer; }
+    table { width: 100%; border-collapse: collapse; font-size: 15px; }
+    th, td { text-align: left; padding: 9px 10px 9px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+    .table-wrap { overflow-x: auto; }
+    details { border-bottom: 1px solid var(--line); padding: 10px 0; }
+    summary { cursor: pointer; font-weight: 600; }
+    footer { border-top: 1px solid var(--line); margin-top: 64px; padding-top: 20px; padding-bottom: 40px; color: var(--muted); font-size: 15px; display: flex; flex-wrap: wrap; gap: 12px 24px; justify-content: space-between; }
+  </style>
+</head>
+<body>
+  <header>
+    <a href="#top"><strong>gitwhy</strong></a>
+    <nav aria-label="Main"><a href="https://github.com/git-ishaan/gitwhy/blob/main/docs/guide.md">Guide</a><a href="https://github.com/git-ishaan/gitwhy">GitHub</a></nav>
+  </header>
+  <main id="top">
+    <h1>Why does this code exist? Ask, and get receipts.</h1>
+    <p class="muted">gitwhy finds the commit, pull request, review comments and issues behind any line, and quotes them with links. Your coding agent can ask too, through MCP, before it deletes code that's there for a reason.</p>
+    <div class="install">
+      <code id="install">npm install -g github:git-ishaan/gitwhy</code>
+      <button type="button" id="copy">Copy</button>
+      <span class="muted" id="copied" aria-live="polite"></span>
+    </div>
+    <pre aria-label="Example output">$ gitwhy src/flask/app.py:270        # in pallets/flask
+
+  Introduced       bfc8f98  2026-10-30  PR #6176 "add `versionchanged` for ctx signature change"
+  Evidence
+    [E1] PR #6176 "add `versionchanged` for ctx signature change"  "Update the docstrings with a `versionchanged` marker."
+                                             https://github.com/pallets/flask/pull/6176
+  Agent session    none recorded
+  Summary (cited)  Update the docstrings with a `versionchanged` marker. [E1]</pre>
+    <p class="muted">Real output.</p>
+
+    <h2>What it shows you</h2>
+    <ul>
+      <li>The commit that wrote each line, even after it was moved or copied to another file.</li>
+      <li>The pull request, the review comments on those exact lines, and the linked issues, all quoted and linked.</li>
+      <li>A summary made only of cited quotes, or "No recorded reason found". It never guesses.</li>
+      <li>The agent session behind a commit, and recorded decisions ("we chose X because Y").</li>
+    </ul>
+
+    <h2>How it works</h2>
+    <ol>
+      <li><code>git blame</code> with move and copy detection finds the commit behind each line.</li>
+      <li>GitHub's commit-to-PR lookup finds the pull request, its review threads on those lines and its linked issues.</li>
+      <li>The receipts are ranked and quoted verbatim; the summary is checked so every sentence cites one.</li>
+    </ol>
+
+    <h2>For coding agents</h2>
+    <pre>claude mcp add gitwhy -- gitwhy mcp</pre>
+    <p>Tools: <code>why_line</code>, <code>why_range</code>, <code>why_symbol</code>, <code>history_of</code> and <code>decisions</code>. The server tells the agent to check before changing old or incident-linked code. Setup for Codex and Cursor is in the <a href="https://github.com/git-ishaan/gitwhy/blob/main/docs/guide.md#5-ci-and-automation">guide</a>.</p>
+
+    <h2>Privacy</h2>
+    <p>Runs on your machine and reads GitHub read-only. Answers are cached locally; private PR content never leaves your machine. Session notes hold references, never transcripts. <code>--offline</code> makes no network requests.</p>
+
+    <h2>Compared with alternatives</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">Tool</th><th scope="col">What it does</th><th scope="col">What gitwhy adds</th></tr></thead>
+        <tbody>
+          <tr><td><a href="https://www.npmjs.com/package/git-why">git-why (npm)</a></td><td>AI explanation of history</td><td>Strict receipts instead of generated summaries</td></tr>
+          <tr><td><a href="https://github.com/phoenix-assistant/git-why">git-why (TS)</a></td><td>Commit → PR → issue tracing</td><td>MCP server, line-level review comments, agent sessions</td></tr>
+          <tr><td><a href="https://github.com/saqqdy/git-unearth">git-unearth</a></td><td>Claude Code skill for decision history</td><td>Any MCP agent</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>FAQ</h2>
+    <details><summary>Does it use an AI model?</summary><p>No. Every word of an answer comes from your history: quotes, links, and a summary made of quotes.</p></details>
+    <details><summary>Does it need a GitHub token?</summary><p>Not for public repositories (60 requests an hour, cached). Set GITHUB_TOKEN for private ones.</p></details>
+    <details><summary>Which agents?</summary><p>Any MCP client: Claude Code, Codex, Cursor and others. Session notes detect Claude Code automatically, and any agent through GITWHY_SESSION_ID.</p></details>
+  </main>
+  <footer>
+    <span>MIT licensed, made by <a href="https://github.com/git-ishaan">git-ishaan</a>.</span>
+    <span><a href="https://github.com/git-ishaan/gitwhy">GitHub</a> · <a href="https://github.com/git-ishaan/gitwhy/blob/main/docs/guide.md">Usage guide</a> · <a href="https://github.com/git-ishaan/gitwhy/blob/main/LICENSE">License</a></span>
+  </footer>
+  <script>
+    document.getElementById("copy").addEventListener("click", async () => {
+      const status = document.getElementById("copied");
+      try {
+        await navigator.clipboard.writeText(document.getElementById("install").textContent);
+        status.textContent = "Copied";
+      } catch {
+        status.textContent = "Select the command to copy it";
+      }
+    });
+  </script>
+</body>
+</html>
