@@ -19,7 +19,7 @@ const MAX_COMMITS = 6;
 const MAX_ISSUES = 3;
 const INCIDENT = /\b(?:incident|outage|post-?mortem|hotfix|regression|sev[- ]?[0-4]|p0)\b/i;
 
-type Draft = Omit<Evidence, "id"> & { rank: number; source_text: string };
+export type Draft = Omit<Evidence, "id"> & { rank: number; source_text: string };
 
 /** A GitHub user as an evidence author; deleted accounts ("ghost", null) have none. */
 const by = (u: ApiUser | null | undefined): { author?: Author } => (u?.login ? { author: { name: u.login, url: u.html_url } } : {});
@@ -52,49 +52,7 @@ export async function why(ctx: WhyContext, file: string, start: number, end: num
   const labelsAndTitles: string[] = [];
 
   // Commits are looked up in parallel; their results are merged in order afterwards, so the output is stable.
-  const perCommit = await Promise.all(
-    shas.slice(0, MAX_COMMITS).map(async (sha) => {
-      const mine: Draft[] = [];
-      const tags: string[] = [];
-      let hostFailure: string | undefined;
-      const lines = byCommit.get(sha) as BlamedLine[];
-      const commit = await repo.commit(sha);
-      const info: CommitInfo = { sha, short: sha.slice(0, 7), date: commit.date, subject: commit.subject, body: commit.body, lines: lines.length };
-      let pull: ApiPull | undefined;
-      let viaNote: string | undefined;
-      if (ctx.host && !hostNote) {
-        try {
-          const found = await findPull(ctx, commit);
-          pull = found?.pull;
-          if (found && pull) {
-            info.pr = pullRef(pull, found.via);
-            viaNote = found.note;
-            mine.push(...(await pullEvidence(ctx.host, pull, lines, sha, hints)));
-            tags.push(pull.title, ...(pull.labels ?? []).map((l) => l.name));
-            const refs = issueRefs(`${pull.title}\n${pull.body ?? ""}\n${commit.subject}\n${commit.body}`, ctx.host.remote).filter((n) => n !== pull?.number);
-            for (const n of refs.slice(0, MAX_ISSUES)) {
-              const found = await issueEvidence(ctx.host, n, sha, hints, distinctive);
-              mine.push(...found.drafts);
-              tags.push(...found.labels);
-            }
-          }
-        } catch (err) {
-          if (!(err instanceof HostError)) throw err;
-          hostFailure = err.message;
-        }
-      }
-      if (!info.pr) {
-        // Without the host, a squash "(#12)" or a "Merge pull request #12" merge commit still names the PR.
-        const n = await repo.prFromHistory(commit);
-        if (n) info.pr = { number: n, title: commit.subject, url: ctx.host ? `${ctx.host.remote.web}/${ctx.host.remote.owner}/${ctx.host.remote.repo}/pull/${n}` : "", labels: [], via: "message" };
-      }
-      const message = commitEvidence(commit, info, Boolean(hostNote ?? hostFailure) || !ctx.host, hints);
-      if (message) mine.push(message);
-      const session = await readSession(repo, sha);
-      if (session?.excerpt) mine.push({ kind: "agent-session", source: `${session.agent} session ${session.sessionId.slice(0, 8)}`, quote: session.excerpt, commit: sha, rank: 0, source_text: session.excerpt });
-      return { info, mine, tags, session, hostFailure, viaNote };
-    }),
-  );
+  const perCommit = await Promise.all(shas.slice(0, MAX_COMMITS).map((sha) => explainCommit(ctx, sha, byCommit.get(sha) as BlamedLine[], hints, distinctive)));
   for (const r of perCommit) {
     commits.push(r.info);
     drafts.push(...r.mine);
@@ -105,8 +63,7 @@ export async function why(ctx: WhyContext, file: string, start: number, end: num
   }
   if (hostNote) notes.push(`Code host not consulted: ${hostNote}. Only local history is shown.`);
 
-  const evidence = rank(drafts);
-  for (const e of evidence) if (!isVerbatim(e.quote, (drafts.find((d) => d.quote === e.quote) as Draft).source_text)) throw new Error(`internal: quote for ${e.source} isn't verbatim`);
+  const evidence = rankChecked(drafts);
   const byDate = [...commits].sort((a, b) => a.date.localeCompare(b.date));
   const status: WhyAnswer["status"] = evidence.length === 0 ? "none" : hostNote || !ctx.host ? "partial" : "found";
   return {
@@ -141,6 +98,68 @@ interface FoundPull {
  * for one) have neither, so the commit message's "Closes #12" and a search by title are tried, and a candidate
  * is only accepted when the change is provably the same (git patch-id) or the message closes an unmerged PR.
  */
+export interface CommitExplanation {
+  info: CommitInfo;
+  mine: Draft[];
+  /** PR and issue titles and labels, for the incident guard. */
+  tags: string[];
+  session?: SessionInfo;
+  hostFailure?: string;
+  viaNote?: string;
+}
+
+/**
+ * Everything recorded about why one commit changed `lines`: its pull request (description and review threads on
+ * those lines), linked issues, the commit message and any agent session. Shared by `why` and `deleted`.
+ */
+export async function explainCommit(ctx: WhyContext, sha: string, lines: BlamedLine[], hints: Set<string>, distinctive: Set<string>): Promise<CommitExplanation> {
+  const { repo } = ctx;
+  const mine: Draft[] = [];
+  const tags: string[] = [];
+  let hostFailure: string | undefined;
+  const commit = await repo.commit(sha);
+  const info: CommitInfo = { sha, short: sha.slice(0, 7), date: commit.date, subject: commit.subject, body: commit.body, lines: lines.length };
+  let viaNote: string | undefined;
+  if (ctx.host && !ctx.hostNote) {
+    try {
+      const found = await findPull(ctx, commit);
+      const pull = found?.pull;
+      if (found && pull) {
+        info.pr = pullRef(pull, found.via);
+        viaNote = found.note;
+        mine.push(...(await pullEvidence(ctx.host, pull, lines, sha, hints)));
+        tags.push(pull.title, ...(pull.labels ?? []).map((l) => l.name));
+        const refs = issueRefs(`${pull.title}\n${pull.body ?? ""}\n${commit.subject}\n${commit.body}`, ctx.host.remote).filter((n) => n !== pull.number);
+        for (const n of refs.slice(0, MAX_ISSUES)) {
+          const issue = await issueEvidence(ctx.host, n, sha, hints, distinctive);
+          mine.push(...issue.drafts);
+          tags.push(...issue.labels);
+        }
+      }
+    } catch (err) {
+      if (!(err instanceof HostError)) throw err;
+      hostFailure = err.message;
+    }
+  }
+  if (!info.pr) {
+    // Without the host, a squash "(#12)" or a "Merge pull request #12" merge commit still names the PR.
+    const n = await repo.prFromHistory(commit);
+    if (n) info.pr = { number: n, title: commit.subject, url: ctx.host ? `${ctx.host.remote.web}/${ctx.host.remote.owner}/${ctx.host.remote.repo}/pull/${n}` : "", labels: [], via: "message" };
+  }
+  const message = commitEvidence(commit, info, Boolean(ctx.hostNote ?? hostFailure) || !ctx.host, hints);
+  if (message) mine.push(message);
+  const session = await readSession(repo, sha);
+  if (session?.excerpt) mine.push({ kind: "agent-session", source: `${session.agent} session ${session.sessionId.slice(0, 8)}`, quote: session.excerpt, commit: sha, rank: 0, source_text: session.excerpt });
+  return { info, mine, tags, ...(session ? { session } : {}), ...(hostFailure ? { hostFailure } : {}), ...(viaNote ? { viaNote } : {}) };
+}
+
+/** Ranked evidence with IDs from E<first>, after checking every quote is verbatim. */
+export function rankChecked(drafts: Draft[], first = 1): Evidence[] {
+  const evidence = rank(drafts).map((e, i) => ({ ...e, id: `E${first + i}` }));
+  for (const e of evidence) if (!isVerbatim(e.quote, (drafts.find((d) => d.quote === e.quote) as Draft).source_text)) throw new Error(`internal: quote for ${e.source} isn't verbatim`);
+  return evidence;
+}
+
 async function findPull(ctx: WhyContext, commit: Commit): Promise<FoundPull | undefined> {
   const host = ctx.host as GitHub;
   const associated = (await host.pullsForCommit(commit.sha)).find((p) => p.merged_at !== null);
