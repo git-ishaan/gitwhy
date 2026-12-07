@@ -19,7 +19,7 @@ export function sentences(text: string): string[] {
       const line = rawLine.replace(/^\s*(?:[-*+]|\d+\.)\s+/, "");
       if (/^\s*#{1,6}\s/.test(line) || /^\s*\[[ xX]\]/.test(line) || /^\s*!\[/.test(line) || /^\s*(?:\||---)/.test(line)) continue;
       if (REFERENCES_ONLY.test(line)) continue;
-      for (const s of normalize(line).split(/(?<=[.!?])\s+(?=[A-Z0-9"'`(\[])/)) if (s.length >= 3 && !REFERENCES_ONLY.test(s)) out.push(s);
+      for (const s of normalize(line).split(/(?<=[.!?])\s+(?=[A-Z0-9"'`(\[])/)) if (s.length >= 3 && !REFERENCES_ONLY.test(s) && !s.endsWith(":")) out.push(s); // "…included:" introduces a reason, it isn't one
     }
   }
   return out;

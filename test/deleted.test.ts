@@ -91,3 +91,14 @@ describe("gitwhy deleted (SF2)", () => {
     assert.equal(short.code, 2);
   });
 });
+
+describe("quotes skip text that isn't a reason", () => {
+  it("drops reference-only lines and lead-ins ending in a colon", async () => {
+    const { quote } = await import("../src/evidence/quote.js");
+    assert.equal(quote("Fixes #8188\nCloses #8191"), undefined);
+    assert.equal(quote("Reported-by: Jane Doe\nSigned-off-by: Dev <d@example.com>"), undefined);
+    assert.equal(quote("MesaLink stopped development. Fixes #8188"), "MesaLink stopped development.");
+    assert.equal(quote("The motivation included:\n\nThere are few users left who use it."), "There are few users left who use it.");
+    assert.equal(quote("Closes #12 because the old path crashed"), "Closes #12 because the old path crashed");
+  });
+});

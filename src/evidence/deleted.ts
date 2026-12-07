@@ -12,7 +12,7 @@ export interface RemovedFile {
 export interface Removal {
   commit: CommitInfo;
   files: RemovedFile[];
-  /** The commit that first added the text to the file it was removed from, when found. */
+  /** The commit that first added the text to the file that lost the most lines, when found. */
   introduced: CommitInfo | null;
   evidence: Evidence[];
   summary: { text: string; cites: string[] }[];
@@ -76,7 +76,8 @@ export async function deleted(ctx: WhyContext, text: string, path?: string): Pro
     out.push({
       commit: explained.info,
       files: r.files.map((f) => ({ path: f.path, lines: f.lines.slice(0, MAX_LINES) })),
-      introduced: await introducedIn(ctx, text, r.sha, r.files[0]?.path),
+      // The file that lost the most lines is where the code lived (not a README mentioning it).
+      introduced: await introducedIn(ctx, text, r.sha, [...r.files].sort((a, b) => b.lines.length - a.lines.length)[0]?.path),
       evidence,
       summary: summarize(evidence),
     });
