@@ -29,7 +29,8 @@ gitwhy src/billing/retry.ts:30-48
 ## What it shows you
 
 - **Where the code came from:** `git blame` with move and copy detection, so code moved or copied from another file points to the commit that first wrote it.
-- **The recorded reason, quoted:** the PR description, review threads on those exact lines (ranked first), linked issues and their discussion, and the commit message. Every quote is verbatim and linked.
+- **The recorded reason, quoted:** the PR description, review threads on those exact lines (ranked first), linked issues and their discussion (GitHub, Jira or Linear), and the commit message. Every quote is verbatim and linked, with who wrote it, so you know whom to ask.
+- **Why code was removed:** `gitwhy deleted "retryWithJitter"` finds the commits that took it out, with the same receipts, plus where it was first added. Check before you re-add something that was removed on purpose.
 - **A cited summary, or nothing:** the summary is made only of quoted sentences, each citing its evidence. When there's no evidence: "No recorded reason found. Introduced in `<sha>` with message '…'." No guessing.
 - **The agent session behind a commit:** with the hook installed, commits made by Claude Code (or any agent that sets `GITWHY_SESSION_ID`) get a git note pointing at the session, and gitwhy shows the prompt that led to the line.
 - **Recorded decisions:** `gitwhy decisions "queue"` finds "we chose X because Y" statements in ADRs, docs, commit messages, pull requests and issues.
@@ -52,11 +53,11 @@ args = ["mcp"]
 { "mcpServers": { "gitwhy": { "command": "gitwhy", "args": ["mcp"] } } }
 ```
 
-Tools: `why_line`, `why_range`, `why_symbol`, `history_of`, `decisions`, all read-only, with JSON input and output schemas. The server's instructions tell the agent to call `why_range` before deleting or rewriting code that's old (90 days by default, `--guard-days`), looks odd, or is tied to an incident, and to keep it when the receipts say it's load-bearing. Each answer carries a `guard` field with that verdict.
+Tools: `why_line`, `why_range`, `why_symbol`, `why_deleted`, `history_of`, `decisions`, all read-only, with JSON input and output schemas. The server's instructions tell the agent to call `why_range` before deleting or rewriting code that's old (90 days by default, `--guard-days`), looks odd, or is tied to an incident, and to keep it when the receipts say it's load-bearing. Each answer carries a `guard` field with that verdict. Before re-adding something that seems missing, the agent is told to call `why_deleted`.
 
 ## Privacy
 
-- Runs locally. It reads your git history and calls GitHub's REST API, read-only, for the pull requests and issues behind your commits. Nothing else, and no telemetry.
+- Runs locally. It reads your git history and calls GitHub's REST API, read-only, for the pull requests and issues behind your commits, and Jira or Linear only if you configure them. Nothing else, and no telemetry.
 - Answers are cached on your machine (`~/.cache/gitwhy`, or `GITWHY_CACHE`). Private PR content never leaves it.
 - Session notes hold references (agent, session ID, local path, a hash), never transcript text. Excerpts only show on the machine that has the transcript.
 - `--offline` makes no network requests at all.
@@ -64,21 +65,22 @@ Tools: `why_line`, `why_range`, `why_symbol`, `history_of`, `decisions`, all rea
 ## Supported
 
 - **Git hosts:** GitHub and GitHub Enterprise (`GITHUB_API_URL`). Public repositories work without a token (60 requests an hour); set `GITHUB_TOKEN` or `GH_TOKEN` for private ones and higher limits. Other hosts: local history only, labeled partial.
-- **Workflows:** squash, merge and rebase merges (through GitHub's commit-to-PR lookup), plus `(#12)`, `Merge pull request #12` and `PR-URL:` trailers when offline.
+- **Workflows:** squash, merge and rebase merges (through GitHub's commit-to-PR lookup); commits rebased or cherry-picked by hand, which GitHub doesn't link (curl lands PRs this way), matched through `Closes #12` or the PR title and confirmed by an identical diff (`git patch-id`); `(#12)`, `Merge pull request #12` and `PR-URL:` trailers when offline.
+- **Issue trackers:** Jira Cloud (`JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`), Jira Server/Data Center (`JIRA_BASE_URL`, `JIRA_API_TOKEN`) and Linear (`LINEAR_API_KEY`), for keys like `ENG-123` in commits and PRs. Tested against recorded API shapes only so far; reports from real instances are welcome.
 - **Symbols:** JavaScript and TypeScript through a real parser; Python, Go, Rust, Ruby and similar by their definition line and indentation.
 - **Agent sessions:** Claude Code automatically; any other agent by setting `GITWHY_AGENT`, `GITWHY_SESSION_ID` and optionally `GITWHY_SESSION_PATH`.
 
 ## Configuration
 
-Flags only: `--offline`, `--refresh`, `--guard-days <n>`, `--json`, `--plain`, `--no-color`; `gitwhy index --pages <n>` for how many pages of 100 PRs and issues to read. Environment: `GITHUB_TOKEN`/`GH_TOKEN`, `GITHUB_API_URL`, `GITWHY_CACHE`. Every command and flag is in the [usage guide](docs/guide.md).
+Flags only: `--offline`, `--refresh`, `--guard-days <n>`, `--json`, `--plain`, `--no-color`; `gitwhy index --pages <n>` for how many pages of 100 PRs and issues to read. Environment: `GITHUB_TOKEN`/`GH_TOKEN`, `GITHUB_API_URL`, `GITWHY_CACHE`, the Jira and Linear variables above, and `GITWHY_ISSUE_KEYS` (e.g. `ENG,OPS`) to only look up those projects' keys. Every command and flag is in the [usage guide](docs/guide.md).
 
 ## How it works
 
 1. `git blame -w -M -C -C` finds the commit behind each line; `git log -L` follows a function back through every edit.
-2. For each commit, GitHub's commit-to-PR lookup finds the pull request. Its description, review comments on those lines (matched by path and line, or by the line's text in the diff) and linked issues become quoted evidence, ranked: line-specific review comments, PR description, issues, agent session, commit message.
+2. For each commit, GitHub's commit-to-PR lookup finds the pull request; when GitHub has no link, a PR named by the message or found by title is used only if its diff is the same change. Its description, review comments on those lines (matched by path and line, or by the line's text in the diff) and linked issues become quoted evidence, ranked: line-specific review comments, PR description, issues, agent session, commit message.
 3. The summary is assembled from those quotes and checked: every sentence must cite an evidence ID and appear in it verbatim.
 
-**Measured** by the CI audit on pallets/flask (30 lines across 5 files, pinned commit): 30 of 30 answers link to a pull request, review or issue; median `why_line` 1.5 s uncached and 29 ms cached inside one process (about 0.2 s for a cached CLI call, including Node's startup).
+**Measured** by the CI audit on pallets/flask (30 lines across 5 files, pinned commit): 30 of 30 answers link to a pull request, review or issue; median `why_line` 1.5 s uncached and 29 ms cached inside one process (about 0.2 s for a cached CLI call, including Node's startup). Checked by hand on curl (hand-landed PRs) and node (`PR-URL:` trailers), 40 lines each: every commit whose message names a PR was linked to that PR (36 of 36 and 33 of 33), none to a wrong one.
 
 Design decisions are in [docs/decisions.md](docs/decisions.md).
 

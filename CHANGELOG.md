@@ -13,3 +13,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - MCP server (`gitwhy mcp`) with `why_line`, `why_range`, `why_symbol`, `history_of` and `decisions`, input and output schemas, and guard instructions for agents.
 - Agent session notes in `refs/notes/agent-sessions` via `gitwhy hook install`.
 - Local SQLite cache for GitHub answers.
+- `gitwhy deleted <text> [--in <path>]` and MCP `why_deleted`: when and why code was removed, with the removal's receipts and where it was first added.
+- PRs for commits rebased or cherry-picked by hand, matched by the message or title and confirmed by an identical diff (`git patch-id`).
+- Jira (Cloud and Server/Data Center) and Linear issues named by keys like `ENG-123`, quoted as evidence.
+- Who wrote each piece of evidence, and a "People" line listing them.

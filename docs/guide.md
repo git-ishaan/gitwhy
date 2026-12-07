@@ -25,6 +25,7 @@ Then connect your agent (section 5) so it asks before changing old code.
 | `gitwhy <file>:<line>` | Why one line exists |
 | `gitwhy <file>:<start>-<end>` | Why a range exists, merged across every commit that last changed it (the 6 that changed the most lines) |
 | `gitwhy <file> --symbol <name>` | Why a function, class, method or variable exists, plus every commit that changed it (`git log -L`) |
+| `gitwhy deleted <text> [--in <path>]` | When and why code containing the text was removed: the 3 most recent removals, each with its PR, review threads on the removed lines, issues and message, where the text was first added, and which files still have it. `--in` limits the search to a file or folder, even one that no longer exists |
 | `gitwhy history <file>` | The file's commits, newest first, following renames, with line counts and pull requests |
 | `gitwhy decisions <words…>` | Recorded decisions matching the words, best first, each with its source |
 | `gitwhy index [--pages <n>]` | Rebuilds the decision index: Markdown files, commit messages, and `n` pages of 100 merged pull requests and closed issues (default 3) |
@@ -45,7 +46,7 @@ Exit codes: `0` answered (including "No recorded reason found"), `2` usage or ru
 
 ### Reading an answer
 
-Shortened output, from the test suite's fixture repository:
+Shortened output, from the test suite's fixture repository (the People line is illustrative; the fixture's PRs have no authors):
 
 ```
 gitwhy src/retry.js:3-7
@@ -57,12 +58,14 @@ gitwhy src/retry.js:3-7
     [E2] PR #482 review on L3   "Agreed, leaving it at 3 to stay under the limit."
     [E3] PR #482 "Retry provider timeouts"  "Provider returns 504 under load; retries with jitter fixed incident #77."
     [E4] Issue #77 "Checkout failures at peak"  "Checkout fails with 504 from the payment provider at peak, 2024-03-10."
+  People           @dana (E1, E3) · @lee (E2) · Mo Chen (E4)
   Agent session    none recorded
   Summary (cited)  Keep max 3 retries, the provider rate-limits at 4. [E1] Provider returns 504 under load; … [E3] …
   Guard            check before changing: a pull request or issue behind these lines mentions an incident, outage, regression or hotfix
 ```
 
 - **Evidence** is ranked: review comments on these lines, the PR description, linked issues (and issue comments that name this code), the agent session, then the commit message. Quotes are verbatim, shortened to the sentences that carry a reason; ` … ` joins two sentences from the same source.
+- **People** lists who wrote each piece of evidence (GitHub logins link to their profiles; commit authors and Jira/Linear reporters by name), in order of first appearance. It's whom to ask, not a ranking.
 - **Summary (cited)** is built only from those quotes. Every sentence cites an evidence ID and is checked to appear in it.
 - **Partial** means GitHub wasn't consulted (`--offline`, no GitHub remote, or the API failed); the note says why.
 - **No recorded reason found** means no pull request, review, issue, session or explanatory commit message exists. It isn't proof that the code is unneeded.
@@ -71,9 +74,11 @@ gitwhy src/retry.js:3-7
 ## 4. Supported inputs and formats
 
 - **Repositories:** any git repository. Pull requests and issues come from GitHub or GitHub Enterprise (set `GITHUB_API_URL`, e.g. `https://github.example.com/api/v3`). GitLab and others: local history only.
-- **Merge workflows:** squash, merge commit and rebase merges resolve through GitHub's commit-to-PR lookup. Offline, `(#12)` in a commit or merge subject, `Merge pull request #12`, and `PR-URL: …/pull/12` trailers still name the PR.
+- **Merge workflows:** squash, merge commit and rebase merges resolve through GitHub's commit-to-PR lookup. Commits GitHub doesn't link (rebased or cherry-picked by hand) are matched through `Closes #12`, `Fixes #12`, `PR #12` or a link in the message, then a search by title; the PR is used when its diff, or one of its commits, has the same `git patch-id`, or when the message closes a PR that was closed without merging. A merged PR the message merely mentions is never used. The answer notes how the PR was matched. Offline, `(#12)` in a commit or merge subject, `Merge pull request #12`, and `PR-URL: …/pull/12` trailers still name the PR.
 - **Moved and copied code:** attributed to the commit that first wrote it (`blame -M -C -C`). Code copied into an *existing* file from a file the same commit didn't touch isn't detected (that needs `-C -C -C`, which is slow on large repositories).
 - **Symbols:** JavaScript and TypeScript (functions, classes, methods, properties, variables, interfaces, types, enums) through Babel. Other languages: the first line that defines the name (`def`, `func`, `fn`, `class`, `struct`, …), extended over the more-indented lines after it.
+- **Removed code (`deleted`):** git's pickaxe (`git log -S`) over the 60 most recent commits that changed the text. A commit counts as a removal when it takes out more copies of the text than it adds, so moves to another file and edits that keep the text don't. On large histories this takes a few seconds (curl: about 7 s); `--in <path>` makes it faster.
+- **Jira and Linear:** keys like `ENG-123` in the commit message and the PR title and body, up to 3 per commit. Jira Cloud uses `JIRA_BASE_URL`, `JIRA_EMAIL` and an API token in `JIRA_API_TOKEN`; Jira Server/Data Center uses `JIRA_BASE_URL` and a personal access token in `JIRA_API_TOKEN`; Linear uses `LINEAR_API_KEY`. Look-alikes such as `UTF-8`, `SHA-256` and `CVE-2024-1234` are skipped; set `GITWHY_ISSUE_KEYS=ENG,OPS` to only look up those projects. They're consulted even without a GitHub remote, and never with `--offline`.
 - **Decision records:** ADR files (`docs/adr/*.md`, `decisions/*.md`, `ADR-001-*.md`, …) contribute their "Decision" section; `decisions.md` files contribute every bullet; other Markdown, commit messages, merged PRs and closed issues contribute sentences like "we chose", "decided to", "instead of", "rather than", "in favor of", "trade-off".
 
 ### Agent session notes
@@ -116,6 +121,7 @@ Start the agent in the repository folder; the server answers about the repositor
 | `why_line` | `file`, `line` | An answer: status, introduced and last-changed commits, ranked evidence, cited summary, sessions, guard |
 | `why_range` | `file`, `start`, `end` | The same, merged across commits |
 | `why_symbol` | `file`, `symbol` | The same, plus `history` (`git log -L`) |
+| `why_deleted` | `text`, optional `path` | Removals of code containing the text, newest first, each with its commit, removed lines, where it was added, evidence and cited summary; files that still have it |
 | `history_of` | `file`, optional `limit` | Key changes, newest first |
 | `decisions` | `query` | Matching decision records with links |
 
@@ -134,6 +140,8 @@ Inputs are validated (an invalid line number or empty path is rejected before an
 | `Code host not consulted: GitHub API rate limit reached; set GITHUB_TOKEN (or GH_TOKEN) to raise it.` | Set a token. Cached answers keep working meanwhile |
 | `Code host not consulted: GitHub refused the request (403); a private repository needs GITHUB_TOKEN.` | Set a token with read access to the repository |
 | `Code host not consulted: no GitHub remote (origin).` | Add the GitHub remote, or accept local-only answers |
+| `Issue tracker not consulted: Jira rejected the credentials (401).` | Check `JIRA_EMAIL` and `JIRA_API_TOKEN` (Cloud), or that the personal access token is valid (Server). GitHub evidence is unaffected |
+| `No commit removed this text; it's still there.` | `deleted` found the text at HEAD and no commit that took it out; the files are listed under "Still in" |
 | Agent session shows `(transcript not on this machine)` | Expected on other machines: notes hold references only |
 
 ## 7. FAQ
@@ -142,6 +150,6 @@ Inputs are validated (an invalid line number or empty path is rejected before an
 
 **Why did it skip a PR comment I expected?** Review comments are matched to the lines you asked about by file and line number, or by the line's text in the comment's diff. A comment about a different part of the file isn't included.
 
-**Can it be wrong about which PR?** It uses GitHub's own commit-to-PR association. A commit that was cherry-picked or pushed directly has no PR, and the answer says so.
+**Can it be wrong about which PR?** It uses GitHub's own commit-to-PR association first. For commits GitHub doesn't link, it only accepts a PR whose change is identical (`git patch-id`) or that the commit's message closes after it was closed unmerged, and the answer says which. A commit pushed directly with no PR gets none.
 
 **Why not GitLab?** Planned. Today GitLab repositories get local-only answers, labeled partial.
