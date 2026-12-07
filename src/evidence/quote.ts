@@ -1,6 +1,11 @@
 /** Words that tend to carry the reason in a PR description, issue or commit message. */
 const REASON = /\b(?:because|so that|in order to|to (?:avoid|prevent|fix|handle|support|work around|keep)|work-?around|otherwise|due to|caused?|since|incident|outage|bug|regression|fix(?:es|ed)?|prevents?|avoids?|required?|requirements?|limits?|rate[- ]limit\w*|timeouts?|race|deadlock|security|compat\w*|crash\w*|leak\w*|edge case|we (?:chose|decided|need)|decided|instead of|rather than|so|under load|times? out|fail\w*|broke\w*|slow\w*|flaky|errors?)\b/gi;
 const MAX_SENTENCE = 300;
+/**
+ * Lines that only point elsewhere: "Fixes #8188", "Closes #8191", "Reported-by: Name", "Signed-off-by: …",
+ * "Ref: https://…". They're how projects link records, not reasons, so they're never quoted.
+ */
+const REFERENCES_ONLY = /^\s*(?:(?:(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|ref(?:s)?|see|follow-up to|part of)\s*:?\s*(?:#\d+|[\w.-]+\/[\w.-]+#\d+|https?:\/\/\S+|[0-9a-f]{7,40})|[A-Z][\w-]*-by:\s*.*|(?:PR-URL|Bug|URL|Change-Id):\s*\S+)[\s,.]*)+$/i;
 
 /** Collapses whitespace: quotes are compared with their source this way. */
 export const normalize = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -13,7 +18,8 @@ export function sentences(text: string): string[] {
     for (const rawLine of block.split(/\n(?=\s*(?:[-*+]|\d+\.)\s)/)) {
       const line = rawLine.replace(/^\s*(?:[-*+]|\d+\.)\s+/, "");
       if (/^\s*#{1,6}\s/.test(line) || /^\s*\[[ xX]\]/.test(line) || /^\s*!\[/.test(line) || /^\s*(?:\||---)/.test(line)) continue;
-      for (const s of normalize(line).split(/(?<=[.!?])\s+(?=[A-Z0-9"'`(\[])/)) if (s.length >= 3) out.push(s);
+      if (REFERENCES_ONLY.test(line)) continue;
+      for (const s of normalize(line).split(/(?<=[.!?])\s+(?=[A-Z0-9"'`(\[])/)) if (s.length >= 3 && !REFERENCES_ONLY.test(s)) out.push(s);
     }
   }
   return out;
