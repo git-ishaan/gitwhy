@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { Repo } from "./git/repo.js";
 import { UserError } from "./model.js";
-import { renderDecisions, renderHistory, renderWhy } from "./render.js";
+import { renderDecisions, renderDeleted, renderHistory, renderWhy } from "./render.js";
 import { DEFAULT_GUARD_DAYS, GitWhy } from "./service.js";
 import { hookStatus, installHook, NOTES_SYNC, uninstallHook } from "./sessions/hook.js";
 import { recordSession } from "./sessions/notes.js";
@@ -17,6 +17,8 @@ Usage
   gitwhy <file>:<start>-<end>       why a range of lines exists
   gitwhy <file> --symbol <name>     why a function, class or method exists, with its history
   gitwhy history <file>             key changes to a file
+  gitwhy deleted <text> [--in <path>]
+                                    when and why code containing this text was removed
   gitwhy decisions <words…>         search recorded decisions ("we chose X because Y")
   gitwhy index                      (re)build the decision index, including pull requests and issues
   gitwhy mcp                        run the MCP server on stdio, for coding agents
@@ -55,6 +57,7 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
       allowPositionals: true,
       options: {
         symbol: { type: "string" },
+        in: { type: "string" },
         json: { type: "boolean", default: false },
         plain: { type: "boolean", default: false },
         offline: { type: "boolean", default: false },
@@ -97,6 +100,13 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
         if (!rest[0]) return usage(io, "Name a file: gitwhy history src/auth.ts");
         const h = await service.historyOf(rest[0]);
         io.stdout(v.json ? JSON.stringify(h, null, 2) : renderHistory(h));
+        return 0;
+      }
+      if (first === "deleted") {
+        const text = rest.join(" ");
+        if (text.trim().length < 3) return usage(io, 'Give the text to look for: gitwhy deleted "retryWithJitter" (optionally --in src/billing)');
+        const d = await service.deleted(text, v.in);
+        io.stdout(v.json ? JSON.stringify(d, null, 2) : renderDeleted(d, { color, plain: v.plain }));
         return 0;
       }
       if (first === "decisions") {

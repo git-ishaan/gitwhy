@@ -37,11 +37,12 @@ describe("MCP server (A6, A7)", () => {
     assert.match(text, /Before you delete, rewrite or 'clean up' code, call why_range/);
     assert.match(text, /hasn't changed in 30 days or more/);
     assert.match(text, /guard\.checkBeforeChanging/);
+    assert.match(text, /call why_deleted/);
   });
 
-  it("lists five read-only tools, each with input and output schemas", async () => {
+  it("lists six read-only tools, each with input and output schemas", async () => {
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map((t) => t.name).sort(), ["decisions", "history_of", "why_line", "why_range", "why_symbol"]);
+    assert.deepEqual(tools.map((t) => t.name).sort(), ["decisions", "history_of", "why_deleted", "why_line", "why_range", "why_symbol"]);
     for (const t of tools) {
       assert.equal(t.inputSchema.type, "object", t.name);
       assert.equal(t.outputSchema?.type, "object", t.name);
@@ -73,6 +74,15 @@ describe("MCP server (A6, A7)", () => {
     const d = await client.callTool({ name: "decisions", arguments: { query: "rate limit provider" } });
     const results = (d.structuredContent as { results: { statement: string; location: string }[] }).results;
     assert.equal(results[0]?.location, "docs/decisions.md:3");
+  });
+
+  it("returns why_deleted as structured JSON (SF2)", async () => {
+    const r = await client.callTool({ name: "why_deleted", arguments: { text: "export const n" } });
+    const d = r.structuredContent as { removals: { commit: { subject: string }; files: { path: string }[]; introduced: { subject: string } | null }[]; stillPresent: string[] };
+    assert.equal(d.removals[0]?.commit.subject, "Retry provider calls");
+    assert.equal(d.removals[0]?.files[0]?.path, "src/retry.ts");
+    assert.equal(d.removals[0]?.introduced?.subject, "Initial");
+    assert.deepEqual(d.stillPresent, []);
   });
 
   it("rejects invalid input before running anything (A6)", async () => {

@@ -23,6 +23,7 @@ export function instructions(guardDays: number): string {
     "- status 'none': no recorded reason exists; that isn't proof the code is unneeded.",
     "- status 'partial': only local history was available.",
     "Use decisions to look up earlier choices (\"why do we use X?\") before proposing a different approach.",
+    "Before re-adding something that seems to be missing (a check, an option, a fallback), call why_deleted with a distinctive piece of its text: it may have been removed on purpose.",
   ].join("\n");
 }
 
@@ -76,6 +77,17 @@ export function createServer(service: GitWhy, opts: { guardDays: number; version
     async ({ file, limit }) => {
       try {
         return json(await service.historyOf(file, limit));
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+  server.registerTool(
+    "why_deleted",
+    { title: "When and why was this code removed?", description: "Finds the commits that removed code containing the text, with each removal's pull request, review threads on the removed lines, issues and commit message. Use before re-adding something that was taken out.", inputSchema: inputs.why_deleted, outputSchema: outputs.why_deleted, annotations: readOnly },
+    async ({ text, path }) => {
+      try {
+        return json(await service.deleted(text, path));
       } catch (err) {
         return failure(err);
       }

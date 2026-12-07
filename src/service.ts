@@ -1,7 +1,9 @@
+import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { defaultCachePath, Store } from "./cache.js";
 import { buildIndex, indexedCount, type IndexReport, searchDecisions } from "./decisions/index.js";
+import { type DeletedAnswer, deleted } from "./evidence/deleted.js";
 import { why, type WhyContext } from "./evidence/why.js";
 import { Repo } from "./git/repo.js";
 import { findSymbol } from "./git/symbol.js";
@@ -78,6 +80,19 @@ export class GitWhy {
       history.push({ sha, short: sha.slice(0, 7), date: c.date, subject: c.subject, added: 0, removed: 0, ...(pr ? { pr } : {}) });
     }
     return { ...answer, symbol, kind: range.kind, history };
+  }
+
+  /**
+   * When and why `text` was removed (SF2). `path` limits the search to a file or folder, which may no longer
+   * exist (that's often the point), so it's only resolved, not checked.
+   */
+  async deleted(text: string, path?: string): Promise<DeletedAnswer> {
+    let rel: string | undefined;
+    if (path) {
+      rel = relative(realpathSync.native(this.repo.root), resolve(realpathSync.native(this.cwd), path)).split("\\").join("/");
+      if (rel.startsWith("..") || isAbsolute(rel)) throw new UserError(`${path} is outside the repository at ${this.repo.root}.`);
+    }
+    return deleted(this.ctx, text, rel || undefined);
   }
 
   /** Key changes to a file: newest first, following renames, with the pull request each came from when known. */

@@ -1,3 +1,4 @@
+import type { DeletedAnswer } from "./evidence/deleted.js";
 import type { CommitInfo, Decision, HistoryEntry, WhyAnswer } from "./model.js";
 
 export interface TextOptions {
@@ -58,6 +59,39 @@ export function authors(evidence: WhyAnswer["evidence"]): string {
     seen.set(key, [...(seen.get(key) ?? []), e.id]);
   }
   return [...seen].map(([name, ids]) => `${name} (${ids.join(", ")})`).join(" · ");
+}
+
+export function renderDeleted(d: DeletedAnswer, opts: TextOptions): string {
+  const paint = (code: string, s: string) => (opts.color ? `${code}${s}\x1b[0m` : s);
+  const dim = (s: string) => paint("\x1b[2m", s);
+  const label = (s: string) => `  ${s.padEnd(17)}`;
+  const commitLine = (c: CommitInfo) => `${c.short}  ${day(c.date)}  ${c.pr ? `PR #${c.pr.number} "${c.pr.title}"` : `"${c.subject}"`}`;
+  const lines = [paint("\x1b[1m", `gitwhy deleted "${d.query}"${d.path ? ` in ${d.path}` : ""}`), ""];
+  if (d.removals.length === 0) lines.push(d.stillPresent.length > 0 ? "  No commit removed this text; it's still there." : "  No commit removed this text, as far as the history goes.");
+  for (const [i, r] of d.removals.entries()) {
+    if (i > 0) lines.push("");
+    lines.push(`${label("Removed")}${commitLine(r.commit)}`);
+    for (const f of r.files) {
+      lines.push(`${label("From")}${f.path}`);
+      for (const l of f.lines) lines.push(dim(`    ${String(l.line).padStart(5)}  ${l.text.trim().slice(0, 100)}`));
+    }
+    if (r.introduced) lines.push(`${label("Added in")}${commitLine(r.introduced)}`);
+    if (r.evidence.length === 0) lines.push("  No recorded reason found for this removal.");
+    else {
+      lines.push("  Evidence");
+      const width = Math.min(34, Math.max(...r.evidence.map((e) => e.source.length)));
+      for (const e of r.evidence) {
+        lines.push(`    ${dim(`[${e.id}]`)} ${e.source.padEnd(width)}  "${e.quote}"`);
+        if (e.url) lines.push(`         ${" ".repeat(width)}  ${opts.plain ? e.url : dim(e.url)}`);
+      }
+      const people = authors(r.evidence);
+      if (people) lines.push(`${label("People")}${people}`);
+      if (r.summary.length > 0) lines.push(`${label("Summary (cited)")}${r.summary.map((s) => `${s.text} [${s.cites.join(", ")}]`).join(" ")}`);
+    }
+  }
+  if (d.stillPresent.length > 0) lines.push("", `${label("Still in")}${d.stillPresent.join(", ")}`);
+  for (const n of d.notes) lines.push(dim(`  ${opts.plain ? "Note:" : "·"} ${n}`));
+  return lines.join("\n");
 }
 
 export function renderHistory(h: { file: string; entries: HistoryEntry[]; notes: string[] }): string {
