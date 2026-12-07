@@ -176,6 +176,24 @@ describe("commits landed by hand (SF1)", () => {
   });
 });
 
+describe("evidence authors (SF5)", () => {
+  it("names who wrote each quote, linked to their profile, in order of appearance", async () => {
+    const repo = new FixtureRepo();
+    repo.commit("Initial", { "src/retry.js": "export {};\n" });
+    const sha = repo.commit("Retry provider timeouts (#910)\n\nThe provider drops connections during deploys.", { "src/retry.js": RETRY });
+    const alice = { login: "alice", html_url: "https://github.com/alice" };
+    api.routes.set(`${R}/commits/${sha}/pulls`, [pull(910, "Retry provider timeouts", "Retries because the provider returns 504 under load.")]);
+    api.routes.set(`${R}/pulls/910`, pull(910, "Retry provider timeouts", "Retries because the provider returns 504 under load.", { user: alice }));
+    api.routes.set(`${R}/pulls/910/comments?per_page=100&page=1`, [
+      { id: 9, path: "src/retry.js", line: 3, original_line: 3, body: "Cap at 3 because the provider rate-limits at 4.", diff_hunk: "", html_url: "https://github.com/acme/shop/pull/910#discussion_r9", created_at: "2024-01-02T00:00:00Z", user: { login: "bob", html_url: "https://github.com/bob" } },
+    ]);
+    const a = await ask(repo, "src/retry.js", 3, 3);
+    assert.deepEqual(a.evidence.map((e) => [e.kind, e.author?.name]), [["review-comment", "bob"], ["pr-description", "alice"], ["commit-message", "Dev"]]);
+    assert.equal(a.evidence[0]?.author?.url, "https://github.com/bob");
+    assert.match(renderWhy(a, { color: false, plain: true }), /People +@bob \(E1\) · @alice \(E2\) · Dev \(E3\)/);
+  });
+});
+
 describe("no guessing", () => {
   it('says "No recorded reason found" when there is no PR and only a bare commit subject (A4)', async () => {
     const repo = new FixtureRepo();

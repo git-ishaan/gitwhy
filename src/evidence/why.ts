@@ -1,6 +1,6 @@
 import { type BlamedLine, type Commit, isUncommitted, type Repo } from "../git/repo.js";
-import { type ApiPull, type ApiReviewComment, type GitHub, HostError, issueRefs, prMentions } from "../host/github.js";
-import { type CommitInfo, EVIDENCE_KINDS, type Evidence, type Guard, type PullRef, type SessionInfo, type WhyAnswer } from "../model.js";
+import { type ApiPull, type ApiReviewComment, type ApiUser, type GitHub, HostError, issueRefs, prMentions } from "../host/github.js";
+import { type Author, type CommitInfo, EVIDENCE_KINDS, type Evidence, type Guard, type PullRef, type SessionInfo, type WhyAnswer } from "../model.js";
 import { readSession } from "../sessions/notes.js";
 import { distinctiveIdentifiers, identifiers, isVerbatim, mentions, normalize, quote } from "./quote.js";
 
@@ -20,6 +20,9 @@ const MAX_ISSUES = 3;
 const INCIDENT = /\b(?:incident|outage|post-?mortem|hotfix|regression|sev[- ]?[0-4]|p0)\b/i;
 
 type Draft = Omit<Evidence, "id"> & { rank: number; source_text: string };
+
+/** A GitHub user as an evidence author; deleted accounts ("ghost", null) have none. */
+const by = (u: ApiUser | null | undefined): { author?: Author } => (u?.login ? { author: { name: u.login, url: u.html_url } } : {});
 
 /** Why lines start..end of `file` exist: every receipt found, ranked, quoted and linked. Never a guess. */
 export async function why(ctx: WhyContext, file: string, start: number, end: number): Promise<WhyAnswer> {
@@ -219,11 +222,11 @@ async function pullEvidence(host: GitHub, pull: ApiPull, lines: BlamedLine[], sh
     const q = quote(c.body, hints);
     if (!q) continue;
     const line = c.original_line ?? c.line;
-    out.push({ kind: "review-comment", source: `PR #${pull.number} review${line ? ` on L${line}` : ""}`, quote: q, url: c.html_url, commit: sha, date: c.created_at, rank: 0, source_text: c.body });
+    out.push({ kind: "review-comment", source: `PR #${pull.number} review${line ? ` on L${line}` : ""}`, quote: q, url: c.html_url, commit: sha, date: c.created_at, ...by(c.user), rank: 0, source_text: c.body });
   }
   const body = pull.body?.trim() ? pull.body : pull.title;
   const q = quote(body, hints);
-  if (q) out.push({ kind: "pr-description", source: `PR #${pull.number} "${pull.title}"`, quote: q, url: pull.html_url, commit: sha, ...(pull.merged_at ? { date: pull.merged_at } : {}), rank: 0, source_text: body });
+  if (q) out.push({ kind: "pr-description", source: `PR #${pull.number} "${pull.title}"`, quote: q, url: pull.html_url, commit: sha, ...(pull.merged_at ? { date: pull.merged_at } : {}), ...by(pull.user), rank: 0, source_text: body });
   return out;
 }
 
@@ -234,13 +237,13 @@ async function issueEvidence(host: GitHub, n: number, sha: string, hints: Set<st
   const drafts: Draft[] = [];
   const text = `${issue.title}\n\n${issue.body ?? ""}`;
   const q = quote(text, hints);
-  if (q) drafts.push({ kind: "issue", source: `Issue #${n} "${issue.title}"`, quote: q, url: issue.html_url, commit: sha, date: issue.created_at, rank: 0, source_text: text });
+  if (q) drafts.push({ kind: "issue", source: `Issue #${n} "${issue.title}"`, quote: q, url: issue.html_url, commit: sha, date: issue.created_at, ...by(issue.user), rank: 0, source_text: text });
   const comments = await host.issueComments(n);
   // Only discussion about this code: a comment must name a distinctive identifier from the asked lines.
   for (const c of comments.slice(0, 20)) {
     if (!mentions(c.body, distinctive) || drafts.length >= 4) continue;
     const cq = quote(c.body, hints);
-    if (cq) drafts.push({ kind: "issue-comment", source: `Issue #${n} comment`, quote: cq, url: c.html_url, commit: sha, date: c.created_at, rank: 0, source_text: c.body });
+    if (cq) drafts.push({ kind: "issue-comment", source: `Issue #${n} comment`, quote: cq, url: c.html_url, commit: sha, date: c.created_at, ...by(c.user), rank: 0, source_text: c.body });
   }
   return { drafts, labels: [issue.title, ...(issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name))] };
 }
@@ -253,7 +256,7 @@ function commitEvidence(commit: Commit, info: CommitInfo, localOnly: boolean, hi
   const text = commit.body ? `${commit.subject}\n\n${commit.body}` : commit.subject;
   if (!commit.body && !localOnly) return undefined;
   const q = quote(text, hints);
-  return q ? { kind: "commit-message", source: `Commit ${info.short}`, quote: q, commit: commit.sha, date: commit.date, rank: 0, source_text: text } : undefined;
+  return q ? { kind: "commit-message", source: `Commit ${info.short}`, quote: q, commit: commit.sha, date: commit.date, ...(commit.author ? { author: { name: commit.author } } : {}), rank: 0, source_text: text } : undefined;
 }
 
 function rank(drafts: Draft[]): Evidence[] {

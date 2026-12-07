@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Repo } from "../src/git/repo.js";
+import { renderWhy } from "../src/render.js";
 import { GitWhy } from "../src/service.js";
 import { hookStatus, installHook, NOTES_SYNC, uninstallHook } from "../src/sessions/hook.js";
 import { NOTES_REF, readSession } from "../src/sessions/notes.js";
@@ -57,6 +58,10 @@ describe("agent session notes (F6)", () => {
       const a = await service.whyLine("src/retry.js", 1);
       assert.equal(a.sessions[0]?.sessionId, "sess-123");
       assert.ok(a.evidence.some((e) => e.kind === "agent-session" && e.quote === PROMPT));
+      // The prompt is printed once, as evidence; the session line points at it.
+      const text = renderWhy(a, { color: false, plain: true });
+      assert.match(text, /Agent session +\S+ sess-123 \(prompt quoted as E\d+\)/);
+      assert.equal(text.split(PROMPT.slice(0, 30)).length - 1, 2, "once as evidence, once in the cited summary");
     } finally {
       service.close();
     }

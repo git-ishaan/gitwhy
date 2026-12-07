@@ -21,6 +21,7 @@ export interface BlamedLine {
 export interface Commit {
   sha: string;
   date: string;
+  author: string;
   subject: string;
   body: string;
   parents: string[];
@@ -92,9 +93,9 @@ export class Repo {
   }
 
   async commit(sha: string): Promise<Commit> {
-    const out = await this.git(["show", "-s", "--format=%H%x00%cI%x00%P%x00%s%x00%b", sha]);
-    const [full = sha, date = "", parents = "", subject = "", body = ""] = out.split(NUL);
-    return { sha: full, date, parents: parents.split(" ").filter(Boolean), subject, body: body.trim() };
+    const out = await this.git(["show", "-s", "--format=%H%x00%cI%x00%P%x00%an%x00%s%x00%b", sha]);
+    const [full = sha, date = "", parents = "", author = "", subject = "", body = ""] = out.split(NUL);
+    return { sha: full, date, author, parents: parents.split(" ").filter(Boolean), subject, body: body.trim() };
   }
 
   /** Every commit that changed lines start..end, newest first (git log -L follows the range back through edits). */

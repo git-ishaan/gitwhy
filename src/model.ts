@@ -14,6 +14,14 @@ export interface Evidence {
   /** The commit this evidence explains. */
   commit: string;
   date?: string;
+  /** Who wrote the quoted text, so a reader knows whom to ask (SF5): a GitHub login with its profile, or a git author name. */
+  author?: Author;
+}
+
+export interface Author {
+  name: string;
+  /** Profile link for GitHub users; absent for git commit authors. */
+  url?: string;
 }
 
 export interface PullRef {

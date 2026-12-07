@@ -22,6 +22,7 @@ const evidence = z.object({
   url: z.string().optional(),
   commit: z.string(),
   date: z.string().optional(),
+  author: z.object({ name: z.string(), url: z.string().optional() }).optional().describe("Who wrote the quoted text: a GitHub login with its profile, or a git author name"),
 });
 const session = z.object({ agent: z.string(), sessionId: z.string(), summaryPath: z.string().optional(), excerpt: z.string().optional(), commit: z.string() });
 const history = z.object({ sha: z.string(), short: z.string(), date: z.string(), subject: z.string(), added: z.number(), removed: z.number(), pr: z.number().optional() });

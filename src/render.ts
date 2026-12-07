@@ -31,9 +31,14 @@ export function renderWhy(a: WhyAnswer & { symbol?: string; history?: HistoryEnt
       lines.push(`    ${dim(`[${e.id}]`)} ${e.source.padEnd(width)}  "${e.quote}"`);
       if (e.url) lines.push(`         ${" ".repeat(width)}  ${opts.plain ? e.url : dim(e.url)}`);
     }
+    const people = authors(a.evidence);
+    if (people) lines.push(`${label("People")}${people}`);
   }
   const session = a.sessions[0];
-  lines.push(`${label("Agent session")}${session ? `${session.agent} ${session.sessionId}${session.excerpt ? `: "${session.excerpt}"` : " (transcript not on this machine)"}` : "none recorded"}`);
+  // The prompt is already quoted as evidence when the transcript is on this machine; point at it instead of repeating it.
+  const quoted = session?.excerpt ? a.evidence.find((e) => e.kind === "agent-session" && e.commit === session.commit) : undefined;
+  const sessionText = !session ? "none recorded" : `${session.agent} ${session.sessionId}${quoted ? ` (prompt quoted as ${quoted.id})` : session.excerpt ? `: "${session.excerpt}"` : " (transcript not on this machine)"}`;
+  lines.push(`${label("Agent session")}${sessionText}`);
   if (a.summary.length > 0) lines.push(`${label("Summary (cited)")}${a.summary.map((s) => `${s.text} [${s.cites.join(", ")}]`).join(" ")}`);
   if (a.guard.checkBeforeChanging) lines.push(`${label("Guard")}${paint("\x1b[33m", `check before changing: ${a.guard.reason}`)}`);
   if (a.history && a.history.length > 0) {
@@ -42,6 +47,17 @@ export function renderWhy(a: WhyAnswer & { symbol?: string; history?: HistoryEnt
   }
   for (const n of a.notes) lines.push(dim(`  ${opts.plain ? "Note:" : "·"} ${n}`));
   return lines.join("\n");
+}
+
+/** "@alice (E1, E3) · Bob Smith (E4)": who wrote the evidence, in order of first appearance. Not a ranking. */
+export function authors(evidence: WhyAnswer["evidence"]): string {
+  const seen = new Map<string, string[]>();
+  for (const e of evidence) {
+    if (!e.author) continue;
+    const key = e.author.url ? `@${e.author.name}` : e.author.name;
+    seen.set(key, [...(seen.get(key) ?? []), e.id]);
+  }
+  return [...seen].map(([name, ids]) => `${name} (${ids.join(", ")})`).join(" · ");
 }
 
 export function renderHistory(h: { file: string; entries: HistoryEntry[]; notes: string[] }): string {
