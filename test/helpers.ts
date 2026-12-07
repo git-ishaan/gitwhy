@@ -74,6 +74,12 @@ export async function fakeGitHub(routes: Record<string, unknown> = {}): Promise<
       res.writeHead(api.failWith, { "content-type": "application/json", "x-ratelimit-remaining": "0" });
       return res.end("{}");
     }
+    // Diffs are routed as "<path>#diff" (GitHub serves them for Accept: application/vnd.github.diff).
+    if (String(req.headers.accept ?? "").includes("diff")) {
+      const diff = api.routes.get(`${path}#diff`);
+      res.writeHead(diff === undefined ? 404 : 200, { "content-type": "text/plain" });
+      return res.end(diff === undefined ? "" : String(diff));
+    }
     const body = api.routes.get(path);
     res.writeHead(body === undefined ? 404 : 200, { "content-type": "application/json" });
     res.end(JSON.stringify(body ?? { message: "Not Found" }));

@@ -106,6 +106,76 @@ describe("pull request workflows (A2)", () => {
   });
 });
 
+describe("commits landed by hand (SF1)", () => {
+  const searchPath = (subject: string) => `/search/issues?q=${encodeURIComponent(`repo:acme/shop is:pr in:title "${subject}"`)}&per_page=5`;
+
+  it('"Closes #N" on a pull request closed without merging links it, with a note', async () => {
+    const repo = new FixtureRepo();
+    repo.commit("Initial", { "src/retry.js": "export {};\n" });
+    const sha = repo.commit("retry: cap attempts at 3\n\nCloses #700", { "src/retry.js": RETRY });
+    api.routes.set(`${R}/pulls/700`, pull(700, "retry: cap attempts", "The provider rate-limits at 4 attempts, so we stop at 3.", { merged_at: null }));
+    const a = await ask(repo, "src/retry.js", 3, 3);
+    assert.equal(a.introduced?.pr?.number, 700);
+    assert.equal(a.introduced?.pr?.via, "message");
+    assert.equal(a.evidence[0]?.kind, "pr-description");
+    assert.ok(a.notes.some((n) => n.includes(`PR #700 is closed by commit ${sha.slice(0, 7)}'s message`)), a.notes.join("; "));
+  });
+
+  it("finds the pull request by title and accepts it only when the change is identical (git patch-id)", async () => {
+    const repo = new FixtureRepo();
+    repo.commit("Initial", { "src/retry.js": "export {};\n" });
+    const sha = repo.commit("Retry provider timeouts with backoff", { "src/retry.js": RETRY });
+    const diff = repo.git("diff-tree", "-p", "--no-color", "--no-commit-id", "-r", sha);
+    api.routes.set(searchPath("Retry provider timeouts with backoff"), { items: [{ number: 801, pull_request: {} }, { number: 802, pull_request: {} }] });
+    api.routes.set(`${R}/pulls/801#diff`, `${diff.replace("attempt <= 3", "attempt <= 5")}\n`);
+    api.routes.set(`${R}/pulls/801/commits?per_page=100`, []);
+    api.routes.set(`${R}/pulls/802#diff`, `${diff}\n`);
+    api.routes.set(`${R}/pulls/802`, pull(802, "Retry provider timeouts with backoff", "Backoff because the provider returns 504 under load.", { merged_at: null }));
+    const a = await ask(repo, "src/retry.js", 3, 3);
+    assert.equal(a.introduced?.pr?.number, 802, "801 has a different change and must not be linked");
+    assert.equal(a.introduced?.pr?.via, "patch-id");
+    assert.ok(a.notes.some((n) => n.includes("PR #802 has the same change")));
+  });
+
+  it("matches one commit of a multi-commit pull request", async () => {
+    const repo = new FixtureRepo();
+    repo.commit("Initial", { "src/retry.js": "export {};\n" });
+    const sha = repo.commit("Retry provider timeouts, part one\n\nSee pull request #803", { "src/retry.js": RETRY });
+    const diff = repo.git("diff-tree", "-p", "--no-color", "--no-commit-id", "-r", sha);
+    api.routes.set(`${R}/pulls/803`, pull(803, "Retries", "Retries because the provider drops connections.", { merged_at: null }));
+    api.routes.set(`${R}/pulls/803#diff`, "diff --git a/other b/other\n");
+    api.routes.set(`${R}/pulls/803/commits?per_page=100`, [{ sha: "a".repeat(40) }, { sha: "b".repeat(40) }]);
+    api.routes.set(`${R}/commits/${"b".repeat(40)}#diff`, `${diff}\n`);
+    const a = await ask(repo, "src/retry.js", 3, 3);
+    assert.equal(a.introduced?.pr?.number, 803);
+    assert.equal(a.introduced?.pr?.via, "patch-id");
+  });
+
+  it("doesn't link a merged pull request a message only refers to, or a title match with a different change", async () => {
+    const repo = new FixtureRepo();
+    repo.commit("Initial", { "src/retry.js": "export {};\n" });
+    repo.commit("Follow-up retry fix\n\nFixes #804", { "src/retry.js": RETRY });
+    api.routes.set(`${R}/pulls/804`, pull(804, "Add retries", "Original retries."));
+    api.routes.set(`${R}/pulls/804#diff`, "diff --git a/x b/x\n");
+    api.routes.set(searchPath("Follow-up retry fix"), { items: [{ number: 805, pull_request: {} }] });
+    api.routes.set(`${R}/pulls/805#diff`, "diff --git a/y b/y\n");
+    const a = await ask(repo, "src/retry.js", 3, 3);
+    assert.equal(a.introduced?.pr, undefined);
+  });
+
+  it("a later, unrelated merge doesn't claim older commits on a linear history (curl's PR #19)", async () => {
+    const repo = new FixtureRepo();
+    repo.commit("Initial", { "src/retry.js": "export {};\n" });
+    repo.commit("Add retries", { "src/retry.js": RETRY });
+    repo.git("switch", "-qc", "typo");
+    repo.commit("Fix typo", { "README.md": "# shop\n" });
+    repo.git("switch", "-q", "main");
+    repo.git("merge", "-q", "--no-ff", "typo", "-m", "Merge pull request #19 from someone/master");
+    const a = await ask(repo, "src/retry.js", 3, 3, { offline: true });
+    assert.equal(a.introduced?.pr, undefined);
+  });
+});
+
 describe("no guessing", () => {
   it('says "No recorded reason found" when there is no PR and only a bare commit subject (A4)', async () => {
     const repo = new FixtureRepo();

@@ -23,6 +23,12 @@ export function parseRemote(url: string | undefined, apiOverride?: string): Remo
   return { owner: m[3] as string, repo: m[4] as string, api: api.replace(/\/+$/, ""), web: `https://${host}` };
 }
 
+/** Who wrote a pull request, comment or issue. */
+export interface ApiUser {
+  login: string;
+  html_url: string;
+}
+
 export interface ApiPull {
   number: number;
   title: string;
@@ -30,6 +36,7 @@ export interface ApiPull {
   html_url: string;
   merged_at: string | null;
   labels?: { name: string }[];
+  user?: ApiUser | null;
 }
 
 export interface ApiReviewComment {
@@ -44,6 +51,7 @@ export interface ApiReviewComment {
   html_url: string;
   created_at: string;
   in_reply_to_id?: number;
+  user?: ApiUser | null;
 }
 
 export interface ApiIssue {
@@ -55,12 +63,14 @@ export interface ApiIssue {
   closed_at?: string | null;
   labels?: ({ name: string } | string)[];
   pull_request?: unknown;
+  user?: ApiUser | null;
 }
 
 export interface ApiComment {
   body: string;
   html_url: string;
   created_at: string;
+  user?: ApiUser | null;
 }
 
 export interface GitHubOptions {
@@ -83,14 +93,25 @@ export class GitHub {
 
   /** GET with the local cache. A 404 is an answer ("no such PR") and is cached too; rate limits and outages aren't. */
   async get<T>(path: string): Promise<T | undefined> {
+    const body = await this.raw(path, "application/vnd.github+json");
+    return body === undefined ? undefined : (JSON.parse(body) as T);
+  }
+
+  /** A unified diff (commit or pull request), cached like JSON answers. */
+  diff(path: string): Promise<string | undefined> {
+    return this.raw(path, "application/vnd.github.diff");
+  }
+
+  private async raw(path: string, accept: string): Promise<string | undefined> {
     const url = path.startsWith("http") ? path : `${this.base}${path}`;
-    const cached = this.opts.refresh ? undefined : this.opts.store?.getHttp(url);
-    if (cached) return cached.status === 404 ? undefined : (JSON.parse(cached.body) as T);
+    const key = accept === "application/vnd.github+json" ? url : `${url}#${accept}`;
+    const cached = this.opts.refresh ? undefined : this.opts.store?.getHttp(key);
+    if (cached) return cached.status === 404 ? undefined : cached.body;
     let res: Response;
     try {
       res = await (this.opts.fetch ?? fetch)(url, {
         headers: {
-          accept: "application/vnd.github+json",
+          accept,
           "x-github-api-version": "2022-11-28",
           "user-agent": "gitwhy (+https://github.com/git-ishaan/gitwhy)",
           ...(this.opts.token ? { authorization: `Bearer ${this.opts.token}` } : {}),
@@ -101,7 +122,7 @@ export class GitHub {
       throw new HostError(`couldn't reach ${new URL(url).host} (${(err as Error).message})`);
     }
     if (res.status === 404 || res.status === 422) {
-      this.opts.store?.putHttp(url, 404, "");
+      this.opts.store?.putHttp(key, 404, "");
       return undefined;
     }
     if (res.status === 401) throw new HostError("GitHub rejected the token (401). Check GITHUB_TOKEN");
@@ -111,8 +132,8 @@ export class GitHub {
     }
     if (!res.ok) throw new HostError(`GitHub answered ${res.status}`);
     const body = await res.text();
-    this.opts.store?.putHttp(url, res.status, body);
-    return JSON.parse(body) as T;
+    this.opts.store?.putHttp(key, res.status, body);
+    return body;
   }
 
   /** Pull requests GitHub associates with a commit: works for merge, squash and rebase merges. Merged ones first. */
@@ -133,6 +154,20 @@ export class GitHub {
       if (batch.length < 100) break;
     }
     return out;
+  }
+
+  /** The commits of a pull request as they were on its branch (before any rebase or squash). */
+  async pullCommits(number: number): Promise<{ sha: string }[]> {
+    return (await this.get<{ sha: string }[]>(`/pulls/${number}/commits?per_page=100`)) ?? [];
+  }
+
+  /** Pull requests whose title contains `text`, best match first (GitHub's search API). */
+  async searchPulls(text: string): Promise<number[]> {
+    const phrase = text.replace(/["\\]/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
+    if (phrase.length < 8) return [];
+    const q = encodeURIComponent(`repo:${this.remote.owner}/${this.remote.repo} is:pr in:title "${phrase}"`);
+    const found = await this.get<{ items: { number: number; pull_request?: unknown }[] }>(`${this.remote.api}/search/issues?q=${q}&per_page=5`);
+    return (found?.items ?? []).filter((i) => i.pull_request).map((i) => i.number);
   }
 
   issue(number: number): Promise<ApiIssue | undefined> {
@@ -178,4 +213,19 @@ export function issueRefs(text: string, remote?: Remote): number[] {
     for (const m of text.matchAll(new RegExp(`${prefix}(?:issues|pull)/(\\d+)`, "gi"))) out.add(Number(m[1]));
   }
   return [...out].sort((a, b) => a - b);
+}
+
+/**
+ * Pull request numbers a commit message names: closing keywords ("Closes #12", "Fixes: #12"), "PR #12",
+ * "pull request #12", and links to this repository's pull requests. `closing` marks the keyword forms.
+ */
+export function prMentions(text: string, remote?: Remote): { number: number; closing: boolean }[] {
+  const out = new Map<number, boolean>();
+  for (const m of text.matchAll(/\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)\b/gi)) out.set(Number(m[2]), true);
+  for (const m of text.matchAll(/\b(?:PR|pull request)\s*#(\d+)\b/gi)) if (!out.has(Number(m[1]))) out.set(Number(m[1]), false);
+  if (remote) {
+    const prefix = `${remote.web}/${remote.owner}/${remote.repo}/pull/`.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+    for (const m of text.matchAll(new RegExp(`${prefix}(\\d+)`, "gi"))) if (!out.has(Number(m[1]))) out.set(Number(m[1]), false);
+  }
+  return [...out].map(([number, closing]) => ({ number, closing }));
 }

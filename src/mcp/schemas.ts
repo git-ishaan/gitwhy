@@ -12,7 +12,7 @@ export const inputs = {
   decisions: { query: z.string().min(2).max(300).describe("Words to look for, e.g. 'retry timeout provider'") },
 };
 
-const pullRef = z.object({ number: z.number(), title: z.string(), url: z.string(), mergedAt: z.string().optional(), labels: z.array(z.string()), via: z.enum(["host", "message"]) });
+const pullRef = z.object({ number: z.number(), title: z.string(), url: z.string(), mergedAt: z.string().optional(), labels: z.array(z.string()), via: z.enum(["host", "message", "patch-id"]) });
 const commit = z.object({ sha: z.string(), short: z.string(), date: z.string(), subject: z.string(), body: z.string(), lines: z.number(), pr: pullRef.optional() });
 const evidence = z.object({
   id: z.string(),

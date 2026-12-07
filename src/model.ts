@@ -22,8 +22,12 @@ export interface PullRef {
   url: string;
   mergedAt?: string;
   labels: string[];
-  /** How the pull request was found: the host's commit → PR lookup, or the commit message ("Merge pull request #12", "(#12)"). */
-  via: "host" | "message";
+  /**
+   * How the pull request was found: the host's commit → PR link; the history ("(#12)", "Merge pull request #12",
+   * PR-URL, or "Closes #12" on a pull request closed without merging); or an identical change (git patch-id) for
+   * commits rebased or cherry-picked by hand.
+   */
+  via: "host" | "message" | "patch-id";
 }
 
 export interface CommitInfo {

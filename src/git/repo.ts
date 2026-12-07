@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -137,13 +137,49 @@ export class Repo {
     // Projects that land commits with a tool (Node.js, for one) record the PR in a trailer.
     const trailer = /^PR-URL:\s*\S+\/pull\/(\d+)\s*$/m.exec(commit.body);
     if (trailer) return Number(trailer[1]);
-    const merges = await this.git(["log", "--ancestry-path", "--merges", "--reverse", "--format=%H%x00%s", `${commit.sha}..HEAD`], { allowFail: true });
+    const merges = await this.git(["log", "--ancestry-path", "--merges", "--reverse", "--format=%H%x00%P%x00%s", `${commit.sha}..HEAD`], { allowFail: true });
+    let checked = 0;
     for (const line of merges.split("\n")) {
+      const [, parents = "", subject = ""] = line.split(NUL);
       // "Merge pull request #12 from …", or a merge commit titled after the PR: "Add x (#12)".
-      const n = prFromMessage(line.split(NUL)[1] ?? "");
-      if (n) return n;
+      const n = prFromMessage(subject);
+      if (!n) continue;
+      // Only a merge that brought the commit in through its merged side counts. Every later merge on a linear
+      // history also descends from the commit (curl: 2000–2010 commits were credited to PR #19, "typo", from 2011).
+      const first = parents.split(" ")[0];
+      if (first && !(await this.isAncestor(commit.sha, first))) return n;
+      if (++checked >= 30) break;
     }
     return undefined;
+  }
+
+  /** True when `a` is an ancestor of (or equal to) `b`. */
+  async isAncestor(a: string, b: string): Promise<boolean> {
+    try {
+      await run("git", ["merge-base", "--is-ancestor", a, b], { cwd: this.root });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** git's stable patch ID of a commit's change: equal for the same change after a rebase or cherry-pick. */
+  async patchId(sha: string): Promise<string | undefined> {
+    const diff = await this.git(["diff-tree", "-p", "--no-color", "--no-commit-id", "-r", sha], { allowFail: true });
+    return diff ? this.patchIdOf(diff) : undefined;
+  }
+
+  /** Patch ID of a unified diff (for example a pull request's diff from the host). */
+  patchIdOf(diff: string): Promise<string | undefined> {
+    return new Promise((resolvePromise) => {
+      const child = spawn("git", ["patch-id", "--stable"], { cwd: this.root });
+      let out = "";
+      child.stdout.on("data", (d: Buffer) => (out += d.toString()));
+      child.on("error", () => resolvePromise(undefined));
+      child.on("close", () => resolvePromise(/^[0-9a-f]{40}/.exec(out)?.[0]));
+      child.stdin.on("error", () => {});
+      child.stdin.end(diff);
+    });
   }
 
   async remoteUrl(): Promise<string | undefined> {

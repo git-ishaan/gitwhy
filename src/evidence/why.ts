@@ -1,5 +1,5 @@
 import { type BlamedLine, type Commit, isUncommitted, type Repo } from "../git/repo.js";
-import { type ApiPull, type ApiReviewComment, type GitHub, HostError, issueRefs } from "../host/github.js";
+import { type ApiPull, type ApiReviewComment, type GitHub, HostError, issueRefs, prMentions } from "../host/github.js";
 import { type CommitInfo, EVIDENCE_KINDS, type Evidence, type Guard, type PullRef, type SessionInfo, type WhyAnswer } from "../model.js";
 import { readSession } from "../sessions/notes.js";
 import { distinctiveIdentifiers, identifiers, isVerbatim, mentions, normalize, quote } from "./quote.js";
@@ -58,11 +58,14 @@ export async function why(ctx: WhyContext, file: string, start: number, end: num
       const commit = await repo.commit(sha);
       const info: CommitInfo = { sha, short: sha.slice(0, 7), date: commit.date, subject: commit.subject, body: commit.body, lines: lines.length };
       let pull: ApiPull | undefined;
+      let viaNote: string | undefined;
       if (ctx.host && !hostNote) {
         try {
-          pull = await findPull(ctx, commit);
-          if (pull) {
-            info.pr = pullRef(pull, "host");
+          const found = await findPull(ctx, commit);
+          pull = found?.pull;
+          if (found && pull) {
+            info.pr = pullRef(pull, found.via);
+            viaNote = found.note;
             mine.push(...(await pullEvidence(ctx.host, pull, lines, sha, hints)));
             tags.push(pull.title, ...(pull.labels ?? []).map((l) => l.name));
             const refs = issueRefs(`${pull.title}\n${pull.body ?? ""}\n${commit.subject}\n${commit.body}`, ctx.host.remote).filter((n) => n !== pull?.number);
@@ -86,7 +89,7 @@ export async function why(ctx: WhyContext, file: string, start: number, end: num
       if (message) mine.push(message);
       const session = await readSession(repo, sha);
       if (session?.excerpt) mine.push({ kind: "agent-session", source: `${session.agent} session ${session.sessionId.slice(0, 8)}`, quote: session.excerpt, commit: sha, rank: 0, source_text: session.excerpt });
-      return { info, mine, tags, session, hostFailure };
+      return { info, mine, tags, session, hostFailure, viaNote };
     }),
   );
   for (const r of perCommit) {
@@ -94,6 +97,7 @@ export async function why(ctx: WhyContext, file: string, start: number, end: num
     drafts.push(...r.mine);
     labelsAndTitles.push(...r.tags);
     if (r.session) sessions.push(r.session);
+    if (r.viaNote) notes.push(r.viaNote);
     hostNote ??= r.hostFailure;
   }
   if (hostNote) notes.push(`Code host not consulted: ${hostNote}. Only local history is shown.`);
@@ -118,13 +122,79 @@ export async function why(ctx: WhyContext, file: string, start: number, end: num
   };
 }
 
-async function findPull(ctx: WhyContext, commit: Commit): Promise<ApiPull | undefined> {
+/** Commits a pull request is checked against when matching by change; bigger ones are only compared as a whole. */
+const MAX_PR_COMMITS = 10;
+
+interface FoundPull {
+  pull: ApiPull;
+  via: PullRef["via"];
+  /** Shown with the answer when GitHub itself doesn't link the commit to the pull request. */
+  note?: string;
+}
+
+/**
+ * The pull request a commit came from. GitHub's commit → PR link covers merge, squash and button rebases; the
+ * history covers "(#12)", PR-URL trailers and merge commits. Commits rebased or cherry-picked by hand (curl,
+ * for one) have neither, so the commit message's "Closes #12" and a search by title are tried, and a candidate
+ * is only accepted when the change is provably the same (git patch-id) or the message closes an unmerged PR.
+ */
+async function findPull(ctx: WhyContext, commit: Commit): Promise<FoundPull | undefined> {
   const host = ctx.host as GitHub;
   const associated = (await host.pullsForCommit(commit.sha)).find((p) => p.merged_at !== null);
-  if (associated) return host.pull(associated.number);
-  // Merge commits made outside GitHub's merge button, or forks: fall back to the number in the history.
+  if (associated) {
+    const p = await host.pull(associated.number);
+    if (p) return { pull: p, via: "host" };
+  }
+  // Merge commits made outside GitHub's merge button, or forks: the number in the history.
   const n = await ctx.repo.prFromHistory(commit);
-  return n ? host.pull(n) : undefined;
+  if (n) {
+    const p = await host.pull(n);
+    if (p) return { pull: p, via: "message" };
+  }
+  if (commit.parents.length !== 1) return undefined;
+  let localId: string | undefined | null = null;
+  const local = async () => (localId === null ? (localId = await ctx.repo.patchId(commit.sha)) : localId);
+  const short = commit.sha.slice(0, 7);
+  for (const m of prMentions(`${commit.subject}\n${commit.body}`, host.remote).slice(0, 3)) {
+    const p = await host.pull(m.number);
+    if (!p) continue; // an issue, not a pull request
+    if (await sameChange(ctx, p.number, await local())) return { pull: p, via: "patch-id", note: `PR #${p.number} has the same change as commit ${short} (git patch-id); GitHub doesn't link them.` };
+    // "Closes #12" on a pull request that was closed without merging: the change was landed by hand.
+    if (m.closing && p.merged_at === null) return { pull: p, via: "message", note: `PR #${p.number} is closed by commit ${short}'s message; GitHub doesn't link them.` };
+  }
+  // Nothing in the message: a pull request with the commit's title, accepted only if its change is identical.
+  let candidates: number[] = [];
+  try {
+    candidates = await host.searchPulls(commit.subject);
+  } catch (err) {
+    if (!(err instanceof HostError)) throw err;
+  }
+  for (const c of candidates.slice(0, 2)) {
+    if (!(await sameChange(ctx, c, await local()))) continue;
+    const p = await host.pull(c);
+    if (p) return { pull: p, via: "patch-id", note: `PR #${p.number} has the same change as commit ${short} (git patch-id); GitHub doesn't link them.` };
+  }
+  return undefined;
+}
+
+/** True when the pull request's whole diff, or one of its commits, is the same change as the local commit. */
+async function sameChange(ctx: WhyContext, number: number, localId: string | undefined): Promise<boolean> {
+  if (!localId) return false;
+  const host = ctx.host as GitHub;
+  try {
+    const whole = await host.diff(`/pulls/${number}`);
+    if (whole && (await ctx.repo.patchIdOf(whole)) === localId) return true;
+    const commits = await host.pullCommits(number);
+    if (commits.length > MAX_PR_COMMITS) return false;
+    for (const c of commits) {
+      const d = await host.diff(`/commits/${c.sha}`);
+      if (d && (await ctx.repo.patchIdOf(d)) === localId) return true;
+    }
+  } catch (err) {
+    // A diff GitHub won't serve (too large) or a rate limit: the match just isn't proven.
+    if (!(err instanceof HostError)) throw err;
+  }
+  return false;
 }
 
 const pullRef = (p: ApiPull, via: PullRef["via"]): PullRef => ({ number: p.number, title: p.title, url: p.html_url, labels: (p.labels ?? []).map((l) => l.name), via, ...(p.merged_at ? { mergedAt: p.merged_at } : {}) });
