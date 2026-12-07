@@ -70,7 +70,7 @@ export async function deleted(ctx: WhyContext, text: string, path?: string): Pro
     const lines: BlamedLine[] = r.files.flatMap((f) => f.lines.map((l) => ({ line: l.line, sha: r.sha, origFile: f.path, origLine: l.line, text: l.text })));
     const explained = await explainCommit(ctx, r.sha, lines, identifiers(removedText), distinctiveIdentifiers(removedText));
     hostNote ??= explained.hostFailure;
-    if (explained.viaNote) notes.push(explained.viaNote);
+    notes.push(...explained.notes);
     const evidence = rankChecked(explained.mine as Draft[], next);
     next += evidence.length;
     out.push({

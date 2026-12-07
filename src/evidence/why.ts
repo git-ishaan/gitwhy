@@ -1,5 +1,6 @@
 import { type BlamedLine, type Commit, isUncommitted, type Repo } from "../git/repo.js";
 import { type ApiPull, type ApiReviewComment, type ApiUser, type GitHub, HostError, issueRefs, prMentions } from "../host/github.js";
+import { type Tracker, trackerKeys } from "../host/trackers.js";
 import { type Author, type CommitInfo, EVIDENCE_KINDS, type Evidence, type Guard, type PullRef, type SessionInfo, type WhyAnswer } from "../model.js";
 import { readSession } from "../sessions/notes.js";
 import { distinctiveIdentifiers, identifiers, isVerbatim, mentions, normalize, quote } from "./quote.js";
@@ -9,6 +10,10 @@ export interface WhyContext {
   /** Undefined when the host isn't consulted; `hostNote` says why. */
   host?: GitHub;
   hostNote?: string;
+  /** Jira and Linear, when configured (SF3); keys like ENG-123 in commits and PRs are looked up there. */
+  trackers?: Tracker[];
+  /** Only these project or team keys count as tracker keys (GITWHY_ISSUE_KEYS). */
+  trackerKeys?: string[];
   /** Code older than this (days since its last change) gets a "check before changing" guard. */
   guardDays: number;
   now?: Date;
@@ -58,7 +63,7 @@ export async function why(ctx: WhyContext, file: string, start: number, end: num
     drafts.push(...r.mine);
     labelsAndTitles.push(...r.tags);
     if (r.session) sessions.push(r.session);
-    if (r.viaNote) notes.push(r.viaNote);
+    notes.push(...r.notes);
     hostNote ??= r.hostFailure;
   }
   if (hostNote) notes.push(`Code host not consulted: ${hostNote}. Only local history is shown.`);
@@ -105,7 +110,8 @@ export interface CommitExplanation {
   tags: string[];
   session?: SessionInfo;
   hostFailure?: string;
-  viaNote?: string;
+  /** Shown with the answer: how a PR was matched, a tracker that couldn't be read. */
+  notes: string[];
 }
 
 /**
@@ -119,14 +125,16 @@ export async function explainCommit(ctx: WhyContext, sha: string, lines: BlamedL
   let hostFailure: string | undefined;
   const commit = await repo.commit(sha);
   const info: CommitInfo = { sha, short: sha.slice(0, 7), date: commit.date, subject: commit.subject, body: commit.body, lines: lines.length };
-  let viaNote: string | undefined;
+  const notes: string[] = [];
+  let prText = "";
   if (ctx.host && !ctx.hostNote) {
     try {
       const found = await findPull(ctx, commit);
       const pull = found?.pull;
       if (found && pull) {
         info.pr = pullRef(pull, found.via);
-        viaNote = found.note;
+        if (found.note) notes.push(found.note);
+        prText = `${pull.title}\n${pull.body ?? ""}`;
         mine.push(...(await pullEvidence(ctx.host, pull, lines, sha, hints)));
         tags.push(pull.title, ...(pull.labels ?? []).map((l) => l.name));
         const refs = issueRefs(`${pull.title}\n${pull.body ?? ""}\n${commit.subject}\n${commit.body}`, ctx.host.remote).filter((n) => n !== pull.number);
@@ -146,11 +154,24 @@ export async function explainCommit(ctx: WhyContext, sha: string, lines: BlamedL
     const n = await repo.prFromHistory(commit);
     if (n) info.pr = { number: n, title: commit.subject, url: ctx.host ? `${ctx.host.remote.web}/${ctx.host.remote.owner}/${ctx.host.remote.repo}/pull/${n}` : "", labels: [], via: "message" };
   }
+  if (ctx.trackers?.length) {
+    const keys = trackerKeys(`${commit.subject}\n${commit.body}\n${prText}`, ctx.trackerKeys).slice(0, MAX_ISSUES);
+    try {
+      for (const key of keys) {
+        const found = await trackerEvidence(ctx.trackers, key, sha, hints);
+        mine.push(...found.drafts);
+        tags.push(...found.labels);
+      }
+    } catch (err) {
+      if (!(err instanceof HostError)) throw err;
+      notes.push(`Issue tracker not consulted: ${err.message}.`);
+    }
+  }
   const message = commitEvidence(commit, info, Boolean(ctx.hostNote ?? hostFailure) || !ctx.host, hints);
   if (message) mine.push(message);
   const session = await readSession(repo, sha);
   if (session?.excerpt) mine.push({ kind: "agent-session", source: `${session.agent} session ${session.sessionId.slice(0, 8)}`, quote: session.excerpt, commit: sha, rank: 0, source_text: session.excerpt });
-  return { info, mine, tags, ...(session ? { session } : {}), ...(hostFailure ? { hostFailure } : {}), ...(viaNote ? { viaNote } : {}) };
+  return { info, mine, tags, ...(session ? { session } : {}), ...(hostFailure ? { hostFailure } : {}), notes };
 }
 
 /** Ranked evidence with IDs from E<first>, after checking every quote is verbatim. */
@@ -265,6 +286,19 @@ async function issueEvidence(host: GitHub, n: number, sha: string, hints: Set<st
     if (cq) drafts.push({ kind: "issue-comment", source: `Issue #${n} comment`, quote: cq, url: c.html_url, commit: sha, date: c.created_at, ...by(c.user), rank: 0, source_text: c.body });
   }
   return { drafts, labels: [issue.title, ...(issue.labels ?? []).map((l) => (typeof l === "string" ? l : l.name))] };
+}
+
+/** A Jira or Linear issue as evidence: the first configured tracker that has the key answers. */
+async function trackerEvidence(trackers: Tracker[], key: string, sha: string, hints: Set<string>): Promise<{ drafts: Draft[]; labels: string[] }> {
+  for (const t of trackers) {
+    const issue = await t.issue(key);
+    if (!issue) continue;
+    const text = `${issue.title}\n\n${issue.text}`;
+    const q = quote(text, hints);
+    const drafts: Draft[] = q ? [{ kind: "issue", source: `${t.name} ${issue.key} "${issue.title}"`, quote: q, url: issue.url, commit: sha, ...(issue.created ? { date: issue.created } : {}), ...(issue.author ? { author: { name: issue.author } } : {}), rank: 0, source_text: text }] : [];
+    return { drafts, labels: [issue.title] };
+  }
+  return { drafts: [], labels: [] };
 }
 
 /**

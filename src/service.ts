@@ -5,6 +5,7 @@ import { defaultCachePath, Store } from "./cache.js";
 import { buildIndex, indexedCount, type IndexReport, searchDecisions } from "./decisions/index.js";
 import { type DeletedAnswer, deleted } from "./evidence/deleted.js";
 import { why, type WhyContext } from "./evidence/why.js";
+import { trackersFromEnv } from "./host/trackers.js";
 import { Repo } from "./git/repo.js";
 import { findSymbol } from "./git/symbol.js";
 import { GitHub, HostError, parseRemote } from "./host/github.js";
@@ -42,6 +43,12 @@ export class GitWhy {
     if (opts.offline) ctx.hostNote = "--offline";
     else if (!remote) ctx.hostNote = "no GitHub remote (origin)";
     else ctx.host = new GitHub(remote, { store, ...(token ? { token } : {}), ...(opts.refresh ? { refresh: true } : {}), ...(opts.fetch ? { fetch: opts.fetch } : {}) });
+    if (!opts.offline) {
+      const trackers = trackersFromEnv(opts.env, store, opts.fetch);
+      if (trackers.length) ctx.trackers = trackers;
+      const only = opts.env.GITWHY_ISSUE_KEYS?.split(",").map((k) => k.trim().toUpperCase()).filter(Boolean);
+      if (only?.length) ctx.trackerKeys = only;
+    }
     return new GitWhy(repo, store, ctx, opts.cwd);
   }
 
