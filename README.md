@@ -22,7 +22,7 @@ $ gitwhy lib/command.js --symbol exitOverride        # in tj/commander.js
 <sub>Real output, shortened.</sub>
 
 ```bash
-npm install -g github:git-ishaan/gitwhy     # Node 22.18+; `npx gitwhy` once it's on npm
+npm install -g gitwhy     # Node 22.18+; or run it once with npx gitwhy
 gitwhy src/billing/retry.ts:30-48
 ```
 
