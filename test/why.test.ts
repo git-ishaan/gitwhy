@@ -163,6 +163,22 @@ describe("commits landed by hand (SF1)", () => {
     assert.equal(a.introduced?.pr, undefined);
   });
 
+  it("a PR merged into a branch that was then merged without a number still names the PR", async () => {
+    const repo = new FixtureRepo();
+    repo.commit("Initial", { "src/retry.js": "export {};\n" });
+    repo.git("switch", "-qc", "dev");
+    repo.commit("Dev work", { "README.md": "# shop\n" });
+    repo.git("switch", "-qc", "retry");
+    repo.commit("Add retries", { "src/retry.js": RETRY });
+    repo.git("switch", "-q", "dev");
+    repo.git("merge", "-q", "--no-ff", "retry", "-m", "Merge pull request #55 from acme/retry");
+    repo.git("switch", "-q", "main");
+    repo.commit("Main work", { "CHANGES.md": "x\n" });
+    repo.git("merge", "-q", "--no-ff", "dev", "-m", "Merge branch 'dev'");
+    const a = await ask(repo, "src/retry.js", 3, 3, { offline: true });
+    assert.equal(a.introduced?.pr?.number, 55);
+  });
+
   it("a later, unrelated merge doesn't claim older commits on a linear history (curl's PR #19)", async () => {
     const repo = new FixtureRepo();
     repo.commit("Initial", { "src/retry.js": "export {};\n" });

@@ -138,30 +138,25 @@ export class Repo {
     // Projects that land commits with a tool (Node.js, for one) record the PR in a trailer.
     const trailer = /^PR-URL:\s*\S+\/pull\/(\d+)\s*$/m.exec(commit.body);
     if (trailer) return Number(trailer[1]);
-    const merges = await this.git(["log", "--ancestry-path", "--merges", "--reverse", "--format=%H%x00%P%x00%s", `${commit.sha}..HEAD`], { allowFail: true });
-    let checked = 0;
-    for (const line of merges.split("\n")) {
+    // The merge that brought the commit in: the oldest commit on the first-parent line that descends from it. Its
+    // first parent can't descend from the commit (it would be older on that line), so no ancestry check is needed.
+    // Only that merge counts; later merges on a linear history also descend from the commit (curl: 2000–2010 commits
+    // were credited to PR #19, "typo", from 2011). "Merge branch 'dev'" carries no number: follow its merged side.
+    // (git's --first-parent can't be combined with --ancestry-path here: it limits ancestry to first parents too.)
+    let tip = "HEAD";
+    for (let depth = 0; depth < 3; depth++) {
+      const mainline = new Set((await this.git(["rev-list", "--first-parent", `${commit.sha}..${tip}`], { allowFail: true })).split("\n").filter(Boolean));
+      const descendants = await this.git(["log", "--ancestry-path", "--topo-order", "--reverse", "--format=%H%x00%P%x00%s", `${commit.sha}..${tip}`], { allowFail: true });
+      const line = descendants.split("\n").find((l) => mainline.has(l.slice(0, l.indexOf(NUL))));
+      if (!line) return undefined;
       const [, parents = "", subject = ""] = line.split(NUL);
-      // "Merge pull request #12 from …", or a merge commit titled after the PR: "Add x (#12)".
+      const [first, merged] = parents.split(" ");
+      if (!merged || first === commit.sha) return undefined; // landed directly on this line
       const n = prFromMessage(subject);
-      if (!n) continue;
-      // Only a merge that brought the commit in through its merged side counts. Every later merge on a linear
-      // history also descends from the commit (curl: 2000–2010 commits were credited to PR #19, "typo", from 2011).
-      const first = parents.split(" ")[0];
-      if (first && !(await this.isAncestor(commit.sha, first))) return n;
-      if (++checked >= 30) break;
+      if (n) return n;
+      tip = merged;
     }
     return undefined;
-  }
-
-  /** True when `a` is an ancestor of (or equal to) `b`. */
-  async isAncestor(a: string, b: string): Promise<boolean> {
-    try {
-      await run("git", ["merge-base", "--is-ancestor", a, b], { cwd: this.root });
-      return true;
-    } catch {
-      return false;
-    }
   }
 
   /** git's stable patch ID of a commit's change: equal for the same change after a rebase or cherry-pick. */
