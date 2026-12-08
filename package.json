@@ -1,5 +1,5 @@
 {
-  "name": "gitwhy",
+  "name": "@ishaaan/gitwhy",
   "version": "0.1.0",
   "description": "Explain why any line of code exists, with receipts: the commit, pull request, review comments and issues behind it, quoted and linked. CLI and MCP server for coding agents.",
   "keywords": [

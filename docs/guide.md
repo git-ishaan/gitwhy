@@ -3,7 +3,7 @@
 ## 1. Install and requirements
 
 - Node.js 22.18 or newer, and git.
-- `npm install -g gitwhy`, or run it once without installing: `npx gitwhy`.
+- `npm install -g @ishaaan/gitwhy` (the command is `gitwhy`), or run it once without installing: `npx @ishaaan/gitwhy`. The package is scoped because npm reserves `gitwhy` as too close to an older, unrelated `git-why`.
 - For pull requests and issues: a GitHub remote named `origin` (or `upstream`). Public repositories work without a token; set `GITHUB_TOKEN` or `GH_TOKEN` for private repositories and for more than 60 requests an hour. Any token with read access works, for example `GITHUB_TOKEN=$(gh auth token)`.
 
 ## 2. Quick start
