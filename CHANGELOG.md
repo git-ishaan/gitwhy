@@ -4,6 +4,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-08
+
 ### Added
 
 - `gitwhy <file>:<line>`, `<file>:<start>-<end>` and `<file> --symbol <name>`: why code exists, with ranked, verbatim, linked evidence (review comments on those lines, PR description, linked issues, agent session, commit message) and a summary built only from cited quotes.
