@@ -12,7 +12,7 @@ cd gitwhy
 npm install                       # installs and builds
 npm test                          # builds, then runs the test suite (no network)
 bash scripts/examples.sh          # runs every documented command on a throwaway repository
-GITHUB_TOKEN=… node scripts/audit.mjs   # answer quality on pallets/flask (CI runs it)
+GITHUB_TOKEN=… node scripts/audit.mjs   # answer quality on pallets/flask (run by hand before a release)
 ```
 
 ## Project layout
